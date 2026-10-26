@@ -1,0 +1,31 @@
+# AI Agent rules & skills
+AGENTS.md
+agents.md
+.agents/
+
+# Go binaries and test outputs
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+go.work
+go.work.sum
+/bin/
+/dist/
+/tmp/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# IDE and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
