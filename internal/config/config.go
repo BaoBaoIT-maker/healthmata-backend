@@ -1,23 +1,34 @@
 package config
 
-import "os"
+import (
+	"os"
 
-const (
-	EnvPort     = "PORT"
-	DefaultPort = "8080"
+	"github.com/joho/godotenv"
 )
 
-// Config holds server configuration loaded from environment variables.
-// Gin mode is read natively by Gin from the GIN_MODE environment variable.
+const (
+	EnvPort        = "PORT"
+	EnvDatabaseURL = "DATABASE_URL"
+	DefaultPort    = "8080"
+)
+
+// Config holds server and database configuration loaded from environment variables.
 type Config struct {
-	Port string
+	Port        string
+	DatabaseURL string
 }
 
-// Load reads environment variables and falls back to a safe development default.
+// Load populates environment variables from .env (if present) and returns Config.
 func Load() Config {
+	_ = godotenv.Load()
+
 	port := os.Getenv(EnvPort)
 	if port == "" {
 		port = DefaultPort
 	}
-	return Config{Port: port}
+
+	return Config{
+		Port:        port,
+		DatabaseURL: os.Getenv(EnvDatabaseURL),
+	}
 }
