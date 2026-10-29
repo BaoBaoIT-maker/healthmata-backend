@@ -8,6 +8,8 @@ import (
 	"healthmata/internal/auth/handler"
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/service"
+	"healthmata/internal/auth/strategy"
+	"healthmata/internal/config"
 )
 
 const (
@@ -33,10 +35,11 @@ func RegisterRoutes(router gin.IRouter, authHandler *handler.AuthHandler) {
 	}
 }
 
-// InitModule wires the auth repository, service, and handler layers using the provided DB connection pool.
-func InitModule(router gin.IRouter, db *sql.DB) {
+// InitModule wires the auth repository, strategies, service, and handler layers using the provided DB connection pool and config.
+func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) {
 	repo := repository.NewAuthRepository(db)
-	svc := service.NewAuthService(repo)
+	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, cfg.FacebookAppID, cfg.FacebookAppSecret, nil)
+	svc := service.NewAuthService(repo, strategies)
 	RegisterRoutes(router, handler.NewAuthHandler(svc))
 }
 

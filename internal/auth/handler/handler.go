@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"net/http"
 	"net/mail"
 	"time"
@@ -38,30 +37,20 @@ func (h *AuthHandler) Health(c *gin.Context) {
 func (h *AuthHandler) SignInEmail(c *gin.Context) {
 	var req dto.EmailSignInRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), err.Error())
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
 		return
 	}
 
 	normalizedEmail := service.NormalizeEmail(req.Email)
 	if _, err := mail.ParseAddress(normalizedEmail); err != nil {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), "invalid email address format")
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
 		return
 	}
 
 	user, err := h.service.AuthenticateByEmail(c.Request.Context(), normalizedEmail, req.Password)
 	if err != nil {
-		if errors.Is(err, autherrors.ErrAccountDisabled) {
-			code := autherrors.ACCOUNT_DISABLED
-			response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgAccountDisabled)
-			return
-		}
-		if errors.Is(err, autherrors.ErrInvalidCredentials) {
-			code := autherrors.INVALID_CREDENTIALS
-			response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgInvalidCredentials)
-			return
-		}
-		code := autherrors.AUTH_INTERNAL_ERROR
-		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgInternalError)
+		code := autherrors.CodeFor(err)
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgFor(code))
 		return
 	}
 
@@ -88,35 +77,25 @@ func (h *AuthHandler) SignInEmail(c *gin.Context) {
 }
 
 // SignInSocial handles POST /auth/sign-in/social.
-// ponytail: Contract stub for HM-SCR-02-BE-01. Mock hooks simulate 200, 409 conflict, and 422 missing email.
-// Upgrade path: HM-SCR-02-BE-03 and BE-04 will verify provider tokens server-side and handle account linking.
+// Implements HM-SCR-02-BE-03 server-side token verification, allowlist, subject lookup, and conflict checks.
+// ponytail: JWT generation & persistent user_sessions table insert will be implemented in HM-SCR-02-BE-05.
 func (h *AuthHandler) SignInSocial(c *gin.Context) {
 	var req dto.SocialSignInRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), err.Error())
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
 		return
 	}
 
-	if req.Provider != "google" && req.Provider != "facebook" {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), "provider must be google or facebook")
+	user, err := h.service.AuthenticateBySocial(c.Request.Context(), req)
+	if err != nil {
+		code := autherrors.CodeFor(err)
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgFor(code))
 		return
 	}
 
-	// Contract Test Hooks
-	if req.IdentityToken == "missing_email" {
-		code := autherrors.EMAIL_MISSING
-		response.Error(c, code.HTTPStatus(), string(code), "Provider account did not return a verified email address.")
-		return
-	}
-	if req.IdentityToken == "conflict" {
-		code := autherrors.ACCOUNT_LINK_REQUIRED
-		response.Error(c, code.HTTPStatus(), string(code), "This email is already used for a HealMata account. Log in to that account to continue linking.")
-		return
-	}
-	if req.IdentityToken == "invalid" {
-		code := autherrors.INVALID_PROVIDER_TOKEN
-		response.Error(c, code.HTTPStatus(), string(code), "Invalid provider token.")
-		return
+	userEmail := ""
+	if user.Email != nil {
+		userEmail = *user.Email
 	}
 
 	data := dto.AuthSuccessData{
@@ -127,34 +106,28 @@ func (h *AuthHandler) SignInSocial(c *gin.Context) {
 			ExpiresIn:    900,
 		},
 		User: dto.UserData{
-			ID:                  "c1aebc99-9c0b-4ef8-bb6d-6bb9bd380b22",
-			Email:               "user." + req.Provider + "@example.com",
-			AccountStatus:       "active",
-			FirstSetupCompleted: true,
+			ID:                  user.ID,
+			Email:               userEmail,
+			AccountStatus:       string(user.Status),
+			FirstSetupCompleted: user.FirstSetupCompleted,
 		},
 	}
 	response.Success(c, http.StatusOK, dto.MessageSocialSignInSuccess, data)
 }
 
 // Recovery handles POST /auth/recovery.
-// ponytail: Contract stub for HM-SCR-02-BE-01. Returns generic anti-user enumeration 200 response and 429 hook.
-// Upgrade path: Background SMTP worker will send real recovery link/code.
+// ponytail: Contract stub for HM-SCR-02-BE-01. Returns generic anti-user enumeration 200 response.
+// Rate limiting (429) and real SMTP delivery will be implemented in a dedicated task (background worker + Redis/DB counter).
 func (h *AuthHandler) Recovery(c *gin.Context) {
 	var req dto.AccountRecoveryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), err.Error())
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
 		return
 	}
 
 	normalizedEmail := service.NormalizeEmail(req.Email)
 	if _, err := mail.ParseAddress(normalizedEmail); err != nil {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), "invalid email address format")
-		return
-	}
-
-	if req.Email == "ratelimit@example.com" {
-		code := autherrors.RATE_LIMITED
-		response.Error(c, code.HTTPStatus(), string(code), "Too many recovery attempts. Please wait before trying again.")
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
 		return
 	}
 
@@ -167,12 +140,12 @@ func (h *AuthHandler) Recovery(c *gin.Context) {
 }
 
 // RestoreSession handles POST /auth/session/restore.
-// ponytail: Contract stub for HM-SCR-02-BE-01. Mock hooks simulate 200 rotation, 401 expired, and 401 revoked.
+// ponytail: Contract stub for HM-SCR-02-BE-05. Simulates token rotation, expired, and revoked scenarios.
 // Upgrade path: HM-SCR-02-BE-05 will verify SHA-256 token_hash in PostgreSQL refresh_tokens table.
 func (h *AuthHandler) RestoreSession(c *gin.Context) {
 	var req dto.RestoreSessionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), err.Error())
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
 		return
 	}
 
@@ -187,18 +160,20 @@ func (h *AuthHandler) RestoreSession(c *gin.Context) {
 		return
 	}
 
+	// ponytail: stub response — real implementation will decode the refresh token, look up the session,
+	// rotate token pair, and return actual user data from DB. Placeholder values signal stub state clearly.
 	data := dto.AuthSuccessData{
 		Session: dto.SessionData{
-			AccessToken:  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.new_rotated_access_token",
-			RefreshToken: "new_rotated_refresh_token_953d37e15865b742",
+			AccessToken:  "stub.access_token",
+			RefreshToken: "stub.refresh_token",
 			TokenType:    "Bearer",
 			ExpiresIn:    900,
 		},
 		User: dto.UserData{
-			ID:                  "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
-			Email:               "user@example.com",
-			AccountStatus:       "active",
-			FirstSetupCompleted: true,
+			ID:                  "00000000-0000-0000-0000-000000000000",
+			Email:               "",
+			AccountStatus:       "stub",
+			FirstSetupCompleted: false,
 		},
 	}
 	response.Success(c, http.StatusOK, dto.MessageSessionRestored, data)
@@ -210,7 +185,7 @@ func (h *AuthHandler) RestoreSession(c *gin.Context) {
 func (h *AuthHandler) LinkProvider(c *gin.Context) {
 	var req dto.LinkProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), err.Error())
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
 		return
 	}
 

@@ -11,6 +11,7 @@ import (
 	autherrors "healthmata/internal/auth/errors"
 	"healthmata/internal/auth/model"
 	"healthmata/internal/auth/repository"
+	"healthmata/internal/auth/strategy"
 )
 
 // Dummy bcrypt hash used when an email is not found or has no password hash.
@@ -23,16 +24,26 @@ type AuthService interface {
 	NormalizeEmail(rawEmail string) string
 	CheckEmailExists(ctx context.Context, rawEmail string) (bool, error)
 	AuthenticateByEmail(ctx context.Context, email, password string) (*model.User, error)
+	AuthenticateBySocial(ctx context.Context, req dto.SocialSignInRequest) (*model.User, error)
 }
 
 type authService struct {
-	repo repository.AuthRepository
+	repo       repository.AuthRepository
+	strategies strategy.Registry
 }
 
-// NewAuthService creates a new AuthService wired with an AuthRepository.
-func NewAuthService(repo repository.AuthRepository) AuthService {
+// NewAuthService creates a new AuthService wired with an AuthRepository and a Registry of token strategies.
+// Panics if repo is nil — a nil repository is a programmer error, not a runtime condition.
+func NewAuthService(repo repository.AuthRepository, strategies strategy.Registry) AuthService {
+	if repo == nil {
+		panic("auth: NewAuthService requires a non-nil AuthRepository")
+	}
+	if strategies == nil {
+		strategies = make(strategy.Registry)
+	}
 	return &authService{
-		repo: repo,
+		repo:       repo,
+		strategies: strategies,
 	}
 }
 
@@ -58,9 +69,6 @@ func NormalizeEmail(rawEmail string) string {
 // CheckEmailExists checks whether a normalized email exists in the users table.
 // Shared with registration duplicate check to prevent duplicate account creation without auto-merging.
 func (s *authService) CheckEmailExists(ctx context.Context, rawEmail string) (bool, error) {
-	if s.repo == nil {
-		return false, nil
-	}
 	normalized := NormalizeEmail(rawEmail)
 	return s.repo.ExistsByEmail(ctx, normalized)
 }
@@ -73,11 +81,6 @@ func (s *authService) CheckEmailExists(ctx context.Context, rawEmail string) (bo
 // - On disabled/deleted status, returns ACCOUNT_DISABLED
 func (s *authService) AuthenticateByEmail(ctx context.Context, email, password string) (*model.User, error) {
 	normalized := NormalizeEmail(email)
-
-	if s.repo == nil {
-		_ = bcrypt.CompareHashAndPassword([]byte(dummyBcryptHash), []byte(password))
-		return nil, autherrors.ErrInvalidCredentials
-	}
 
 	user, err := s.repo.FindByEmail(ctx, normalized)
 	if err != nil {
@@ -106,4 +109,83 @@ func (s *authService) AuthenticateByEmail(ctx context.Context, email, password s
 	}
 
 	return user, nil
+}
+
+// AuthenticateBySocial performs server-side identity verification for Google/Facebook (HM-SCR-02-BE-03):
+// 1. Resolves provider strategy from Registry - rejects unknown providers with ErrUnsupportedProvider.
+// 2. Verifies token via provider strategy (issuer, audience, expiry, signature, email_verified).
+// 3. Resolves user by provider subject ID (sub/id) - not email alone.
+// 4. If account unlinked but email exists in users -> returns ErrAccountLinkRequired (409) to prevent auto-merge.
+// 5. If new user -> creates user with active status, first_setup_completed = false, and links social_accounts atomically.
+func (s *authService) AuthenticateBySocial(ctx context.Context, req dto.SocialSignInRequest) (*model.User, error) {
+	providerName := strings.ToLower(strings.TrimSpace(req.Provider))
+	providerStrategy, ok := s.strategies[providerName]
+	if !ok || providerStrategy == nil {
+		return nil, autherrors.ErrUnsupportedProvider
+	}
+
+	// Verify token with provider (validates signature, iss, aud, exp, and extracts verified email)
+	identity, err := providerStrategy.Verify(ctx, req.IdentityToken, req.Nonce)
+	if err != nil {
+		return nil, err
+	}
+
+	// 1. Look up existing social account link by (provider, provider_user_id)
+	socialAccount, err := s.repo.FindSocialAccount(ctx, identity.Provider, identity.ProviderUserID)
+	if err == nil && socialAccount != nil {
+		// Existing linked account found -> fetch user
+		user, err := s.repo.FindUserByID(ctx, socialAccount.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if user.Status == model.UserStatusDisabled || user.Status == model.UserStatusDeleted {
+			return nil, autherrors.ErrAccountDisabled
+		}
+		return user, nil
+	}
+
+	if !errors.Is(err, repository.ErrSocialAccountNotFound) {
+		return nil, err
+	}
+
+	// 2. Not linked yet. Check if email already exists in users table (Section 7 duplicate email policy)
+	normalizedEmail := NormalizeEmail(identity.Email)
+	emailExists, err := s.repo.ExistsByEmail(ctx, normalizedEmail)
+	if err != nil {
+		return nil, err
+	}
+
+	if emailExists {
+		// Section 7 Rule 5: If email belongs to an existing account but provider is not linked, NEVER auto-merge.
+		// Direct user to authenticate existing account before linking.
+		return nil, autherrors.ErrAccountLinkRequired
+	}
+
+	// 3. Brand new user: create new user row and link social account
+	var fullName *string
+	if strings.TrimSpace(identity.FullName) != "" {
+		name := strings.TrimSpace(identity.FullName)
+		fullName = &name
+	}
+
+	newUser := &model.User{
+		FullName:            fullName,
+		Email:               &normalizedEmail,
+		Status:              model.UserStatusActive,
+		FirstSetupCompleted: false, // triggers s03 onboarding flow in client
+	}
+
+	newSocial := &model.SocialAccount{
+		Provider:       identity.Provider,
+		ProviderUserID: identity.ProviderUserID,
+		ProviderEmail:  &normalizedEmail,
+	}
+
+	// Atomically insert user and social_account within a single database transaction.
+	// Prevents orphaned user records that could permanently lock out users on partial failure.
+	if err := s.repo.CreateUserWithSocialAccount(ctx, newUser, newSocial); err != nil {
+		return nil, err
+	}
+
+	return newUser, nil
 }

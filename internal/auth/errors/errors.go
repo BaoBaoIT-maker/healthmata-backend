@@ -7,15 +7,24 @@ import (
 
 var (
 	// Sentinel errors for authentication domain logic
-	ErrInvalidCredentials = errors.New("invalid credentials")
-	ErrAccountDisabled    = errors.New("account disabled")
+	ErrInvalidCredentials   = errors.New("invalid credentials")
+	ErrAccountDisabled      = errors.New("account disabled")
+	ErrInvalidProviderToken = errors.New("invalid provider token")
+	ErrEmailMissing         = errors.New("email missing from provider")
+	ErrAccountLinkRequired  = errors.New("account link required")
+	ErrUnsupportedProvider  = errors.New("unsupported provider")
 )
 
 const (
-	// Standard error messages complying with HM-SCR-02 anti-enumeration policy
-	MsgInvalidCredentials = "Unable to log in. Check your details or try again."
-	MsgAccountDisabled    = "This account has been disabled. Please contact support."
-	MsgInternalError      = "An unexpected error occurred. Please try again."
+	// Standard error messages complying with HM-SCR-02 anti-enumeration and social policy
+	MsgInvalidCredentials   = "Unable to log in. Check your details or try again."
+	MsgAccountDisabled      = "This account has been disabled. Please contact support."
+	MsgInternalError        = "An unexpected error occurred. Please try again."
+	MsgValidationError      = "Invalid request. Check the parameters and try again."
+	MsgInvalidProviderToken = "Invalid provider token."
+	MsgEmailMissing         = "Provider account did not return a verified email address."
+	MsgAccountLinkRequired  = "This email is already used for a HealMata account. Log in to that account to continue linking."
+	MsgUnsupportedProvider  = "Provider must be google or facebook."
 )
 
 // ErrorCode represents standardized domain error codes for the authentication module.
@@ -69,4 +78,47 @@ func (c ErrorCode) HTTPStatus() int {
 		return status
 	}
 	return http.StatusInternalServerError
+}
+
+// errCodeMap maps domain sentinel errors to their canonical ErrorCode for HTTP dispatch.
+var errCodeMap = []struct {
+	err  error
+	code ErrorCode
+}{
+	{ErrInvalidCredentials, INVALID_CREDENTIALS},
+	{ErrAccountDisabled, ACCOUNT_DISABLED},
+	{ErrInvalidProviderToken, INVALID_PROVIDER_TOKEN},
+	{ErrEmailMissing, EMAIL_MISSING},
+	{ErrAccountLinkRequired, ACCOUNT_LINK_REQUIRED},
+	{ErrUnsupportedProvider, AUTH_VALIDATION_ERROR},
+}
+
+// errMsgMap maps an ErrorCode to its user-facing message.
+var errMsgMap = map[ErrorCode]string{
+	INVALID_CREDENTIALS:    MsgInvalidCredentials,
+	ACCOUNT_DISABLED:       MsgAccountDisabled,
+	INVALID_PROVIDER_TOKEN: MsgInvalidProviderToken,
+	EMAIL_MISSING:          MsgEmailMissing,
+	ACCOUNT_LINK_REQUIRED:  MsgAccountLinkRequired,
+	AUTH_VALIDATION_ERROR:  MsgValidationError,
+	AUTH_INTERNAL_ERROR:    MsgInternalError,
+}
+
+// CodeFor resolves a domain error to its canonical ErrorCode.
+// Returns AUTH_INTERNAL_ERROR for any unknown error.
+func CodeFor(err error) ErrorCode {
+	for _, mapping := range errCodeMap {
+		if errors.Is(err, mapping.err) {
+			return mapping.code
+		}
+	}
+	return AUTH_INTERNAL_ERROR
+}
+
+// MsgFor returns the user-facing message for an ErrorCode.
+func MsgFor(code ErrorCode) string {
+	if msg, ok := errMsgMap[code]; ok {
+		return msg
+	}
+	return MsgInternalError
 }

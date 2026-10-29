@@ -32,10 +32,10 @@ func main() {
 	// Mount versioned API routes under cfg.APIPrefix (e.g. /api/v1/auth)
 	if cfg.APIPrefix != "" {
 		apiGroup := router.Group(cfg.APIPrefix)
-		auth.InitModule(apiGroup, db)
+		auth.InitModule(apiGroup, db, cfg)
 	}
 	// Mount root /auth group for backward compatibility and direct testing
-	auth.InitModule(router, db)
+	auth.InitModule(router, db, cfg)
 
 	addr := ":" + cfg.Port
 	log.Printf("Starting HealthMata API server on %s (prefix: %s)", addr, cfg.APIPrefix)
