@@ -3,8 +3,8 @@ package middleware
 import (
 	"github.com/gin-gonic/gin"
 
-	"healthmata/internal/auth/dto"
 	autherrors "healthmata/internal/auth/errors"
+	"healthmata/pkg/response"
 )
 
 const MessageUnauthorized = "UNAUTHORIZED"
@@ -13,7 +13,8 @@ const MessageUnauthorized = "UNAUTHORIZED"
 // until real token verification is implemented, so it can never silently let traffic through.
 func RequireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		dto.SendError(c, autherrors.AUTH_UNAUTHORIZED, MessageUnauthorized)
+		code := autherrors.AUTH_UNAUTHORIZED
+		response.Error(c, code.HTTPStatus(), string(code), MessageUnauthorized)
 		c.Abort()
 	}
 }

@@ -7,14 +7,17 @@ import (
 )
 
 const (
-	EnvPort        = "PORT"
-	EnvDatabaseURL = "DATABASE_URL"
-	DefaultPort    = "8080"
+	EnvPort          = "PORT"
+	EnvAPIPrefix     = "API_PREFIX"
+	EnvDatabaseURL   = "DATABASE_URL"
+	DefaultPort      = "8080"
+	DefaultAPIPrefix = "/api/v1"
 )
 
-// Config holds server and database configuration loaded from environment variables.
+// Config holds server, API, and database configuration loaded from environment variables.
 type Config struct {
 	Port        string
+	APIPrefix   string
 	DatabaseURL string
 }
 
@@ -27,8 +30,14 @@ func Load() Config {
 		port = DefaultPort
 	}
 
+	apiPrefix := os.Getenv(EnvAPIPrefix)
+	if apiPrefix == "" {
+		apiPrefix = DefaultAPIPrefix
+	}
+
 	return Config{
 		Port:        port,
+		APIPrefix:   apiPrefix,
 		DatabaseURL: os.Getenv(EnvDatabaseURL),
 	}
 }

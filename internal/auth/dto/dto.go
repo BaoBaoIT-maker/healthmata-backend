@@ -1,9 +1,14 @@
 package dto
 
 const (
-	MessageSuccess  = "SUCCESS"
-	MessageHealthOK = "AUTH_HEALTH_OK"
-	StatusOK        = "ok"
+	MessageSuccess             = "SUCCESS"
+	MessageHealthOK            = "AUTH_HEALTH_OK"
+	StatusOK                   = "ok"
+	MessageSignInSuccess       = "SIGN_IN_SUCCESS"
+	MessageSocialSignInSuccess = "SOCIAL_SIGN_IN_SUCCESS"
+	MessageRecoverySent        = "RECOVERY_INSTRUCTIONS_SENT"
+	MessageSessionRestored     = "SESSION_RESTORED"
+	MessageProviderLinked      = "PROVIDER_LINKED_SUCCESS"
 )
 
 // HealthResponse represents the payload returned by GET /auth/health.
@@ -11,8 +16,71 @@ type HealthResponse struct {
 	Status string `json:"status"`
 }
 
-// PlaceholderRequest is a placeholder DTO for upcoming auth requests.
-type PlaceholderRequest struct{}
+// EmailSignInRequest represents input for POST /auth/sign-in/email.
+type EmailSignInRequest struct {
+	Email    string `json:"email" binding:"required,email"`
+	Password string `json:"password" binding:"required"`
+	DeviceID string `json:"device_id,omitempty"`
+	Platform string `json:"platform,omitempty"`
+}
 
-// PlaceholderResponse is a placeholder DTO for upcoming auth responses.
-type PlaceholderResponse struct{}
+// SocialSignInRequest represents input for POST /auth/sign-in/social.
+type SocialSignInRequest struct {
+	Provider      string `json:"provider" binding:"required"`
+	IdentityToken string `json:"identity_token" binding:"required"`
+	AuthCode      string `json:"auth_code,omitempty"`
+	Nonce         string `json:"nonce,omitempty"`
+	DeviceID      string `json:"device_id,omitempty"`
+	Platform      string `json:"platform,omitempty"`
+}
+
+// AccountRecoveryRequest represents input for POST /auth/recovery.
+type AccountRecoveryRequest struct {
+	Email string `json:"email" binding:"required,email"`
+}
+
+// RestoreSessionRequest represents input for POST /auth/session/restore.
+type RestoreSessionRequest struct {
+	RefreshToken string `json:"refresh_token" binding:"required"`
+	DeviceID     string `json:"device_id,omitempty"`
+}
+
+// LinkProviderRequest represents input for POST /auth/providers/link.
+type LinkProviderRequest struct {
+	Provider      string `json:"provider" binding:"required"`
+	IdentityToken string `json:"identity_token" binding:"required"`
+}
+
+// SessionData represents issued token details.
+type SessionData struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+}
+
+// UserData represents user identity and onboarding status.
+type UserData struct {
+	ID                  string `json:"id"`
+	Email               string `json:"email"`
+	AccountStatus       string `json:"account_status"`
+	FirstSetupCompleted bool   `json:"first_setup_completed"`
+}
+
+// AuthSuccessData represents the standard response payload for successful sign-in.
+type AuthSuccessData struct {
+	Session SessionData `json:"session"`
+	User    UserData    `json:"user"`
+}
+
+// RecoveryData represents the generic response payload for account recovery.
+type RecoveryData struct {
+	DeliveryChannel          string `json:"delivery_channel"`
+	ResendAvailableInSeconds int    `json:"resend_available_in_seconds"`
+}
+
+// LinkProviderData represents the response payload for successful provider linking.
+type LinkProviderData struct {
+	Provider string `json:"provider"`
+	LinkedAt string `json:"linked_at"`
+}
