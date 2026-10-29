@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"database/sql"
+
 	"github.com/gin-gonic/gin"
 
 	"healthmata/internal/auth/handler"
@@ -31,9 +33,14 @@ func RegisterRoutes(router gin.IRouter, authHandler *handler.AuthHandler) {
 	}
 }
 
-// InitModule wires the auth repository, service, and handler layers and mounts routes.
-func InitModule(router gin.IRouter) {
-	repo := repository.NewAuthRepository()
+// InitModule wires the auth repository, service, and handler layers using the provided DB connection pool.
+func InitModule(router gin.IRouter, db *sql.DB) {
+	repo := repository.NewAuthRepository(db)
 	svc := service.NewAuthService(repo)
+	RegisterRoutes(router, handler.NewAuthHandler(svc))
+}
+
+// InitModuleWithService allows mounting routes with a custom AuthService (supports Dependency Inversion in tests).
+func InitModuleWithService(router gin.IRouter, svc service.AuthService) {
 	RegisterRoutes(router, handler.NewAuthHandler(svc))
 }

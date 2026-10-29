@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
+	"net/mail"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -31,8 +33,8 @@ func (h *AuthHandler) Health(c *gin.Context) {
 }
 
 // SignInEmail handles POST /auth/sign-in/email.
-// ponytail: Contract stub for HM-SCR-02-BE-01. Hardcoded mock hooks simulate 200, 401, and 403.
-// Upgrade path: HM-SCR-02-BE-02 will connect real database lookup, bcrypt comparison, and email normalization.
+// Implements HM-SCR-02-BE-02 email lookup, password comparison, status check, and anti-enumeration.
+// ponytail: JWT generation & persistent user_sessions table insert will be implemented in HM-SCR-02-BE-05.
 func (h *AuthHandler) SignInEmail(c *gin.Context) {
 	var req dto.EmailSignInRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -40,16 +42,32 @@ func (h *AuthHandler) SignInEmail(c *gin.Context) {
 		return
 	}
 
-	// Contract Test Hooks
-	if req.Password == "disabled_account" || req.Email == "disabled@example.com" {
-		code := autherrors.ACCOUNT_DISABLED
-		response.Error(c, code.HTTPStatus(), string(code), "This account has been disabled. Please contact support.")
+	normalizedEmail := service.NormalizeEmail(req.Email)
+	if _, err := mail.ParseAddress(normalizedEmail); err != nil {
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), "invalid email address format")
 		return
 	}
-	if req.Password == "wrong_password" {
-		code := autherrors.INVALID_CREDENTIALS
-		response.Error(c, code.HTTPStatus(), string(code), "Unable to log in. Check your details or try again.")
+
+	user, err := h.service.AuthenticateByEmail(c.Request.Context(), normalizedEmail, req.Password)
+	if err != nil {
+		if errors.Is(err, autherrors.ErrAccountDisabled) {
+			code := autherrors.ACCOUNT_DISABLED
+			response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgAccountDisabled)
+			return
+		}
+		if errors.Is(err, autherrors.ErrInvalidCredentials) {
+			code := autherrors.INVALID_CREDENTIALS
+			response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgInvalidCredentials)
+			return
+		}
+		code := autherrors.AUTH_INTERNAL_ERROR
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgInternalError)
 		return
+	}
+
+	userEmail := ""
+	if user.Email != nil {
+		userEmail = *user.Email
 	}
 
 	data := dto.AuthSuccessData{
@@ -60,10 +78,10 @@ func (h *AuthHandler) SignInEmail(c *gin.Context) {
 			ExpiresIn:    900,
 		},
 		User: dto.UserData{
-			ID:                  "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
-			Email:               req.Email,
-			AccountStatus:       "active",
-			FirstSetupCompleted: false,
+			ID:                  user.ID,
+			Email:               userEmail,
+			AccountStatus:       string(user.Status),
+			FirstSetupCompleted: user.FirstSetupCompleted,
 		},
 	}
 	response.Success(c, http.StatusOK, dto.MessageSignInSuccess, data)
@@ -125,6 +143,12 @@ func (h *AuthHandler) Recovery(c *gin.Context) {
 	var req dto.AccountRecoveryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), err.Error())
+		return
+	}
+
+	normalizedEmail := service.NormalizeEmail(req.Email)
+	if _, err := mail.ParseAddress(normalizedEmail); err != nil {
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), "invalid email address format")
 		return
 	}
 

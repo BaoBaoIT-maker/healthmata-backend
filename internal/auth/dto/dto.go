@@ -18,7 +18,7 @@ type HealthResponse struct {
 
 // EmailSignInRequest represents input for POST /auth/sign-in/email.
 type EmailSignInRequest struct {
-	Email    string `json:"email" binding:"required,email"`
+	Email    string `json:"email" binding:"required"`
 	Password string `json:"password" binding:"required"`
 	DeviceID string `json:"device_id,omitempty"`
 	Platform string `json:"platform,omitempty"`
@@ -36,7 +36,7 @@ type SocialSignInRequest struct {
 
 // AccountRecoveryRequest represents input for POST /auth/recovery.
 type AccountRecoveryRequest struct {
-	Email string `json:"email" binding:"required,email"`
+	Email string `json:"email" binding:"required"`
 }
 
 // RestoreSessionRequest represents input for POST /auth/session/restore.

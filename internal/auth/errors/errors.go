@@ -1,6 +1,22 @@
 package errors
 
-import "net/http"
+import (
+	"errors"
+	"net/http"
+)
+
+var (
+	// Sentinel errors for authentication domain logic
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrAccountDisabled    = errors.New("account disabled")
+)
+
+const (
+	// Standard error messages complying with HM-SCR-02 anti-enumeration policy
+	MsgInvalidCredentials = "Unable to log in. Check your details or try again."
+	MsgAccountDisabled    = "This account has been disabled. Please contact support."
+	MsgInternalError      = "An unexpected error occurred. Please try again."
+)
 
 // ErrorCode represents standardized domain error codes for the authentication module.
 type ErrorCode string
