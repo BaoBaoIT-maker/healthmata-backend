@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -12,6 +13,8 @@ import (
 	"healthmata/internal/auth/model"
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/strategy"
+	"healthmata/internal/auth/token"
+	"healthmata/internal/config"
 )
 
 // Dummy bcrypt hash used when an email is not found or has no password hash.
@@ -25,25 +28,48 @@ type AuthService interface {
 	CheckEmailExists(ctx context.Context, rawEmail string) (bool, error)
 	AuthenticateByEmail(ctx context.Context, email, password string) (*model.User, error)
 	AuthenticateBySocial(ctx context.Context, req dto.SocialSignInRequest) (*model.User, error)
+	CreateUserSession(ctx context.Context, user *model.User, deviceID, platform, ip, userAgent string) (*dto.SessionData, error)
+	RestoreSession(ctx context.Context, req dto.RestoreSessionRequest, ip, userAgent string) (*dto.AuthSuccessData, error)
 }
 
 type authService struct {
-	repo       repository.AuthRepository
-	strategies strategy.Registry
+	repo          repository.AuthRepository
+	strategies    strategy.Registry
+	jwtSecret     string
+	accessExpiry  time.Duration
+	refreshExpiry time.Duration
 }
 
-// NewAuthService creates a new AuthService wired with an AuthRepository and a Registry of token strategies.
+// NewAuthService creates a new AuthService wired with an AuthRepository, a Registry of token strategies, and JWT session configuration.
 // Panics if repo is nil — a nil repository is a programmer error, not a runtime condition.
-func NewAuthService(repo repository.AuthRepository, strategies strategy.Registry) AuthService {
+func NewAuthService(
+	repo repository.AuthRepository,
+	strategies strategy.Registry,
+	jwtSecret string,
+	accessExpiry time.Duration,
+	refreshExpiry time.Duration,
+) AuthService {
 	if repo == nil {
 		panic("auth: NewAuthService requires a non-nil AuthRepository")
 	}
 	if strategies == nil {
 		strategies = make(strategy.Registry)
 	}
+	if strings.TrimSpace(jwtSecret) == "" {
+		panic("auth: NewAuthService requires a non-empty JWT secret — set JWT_SECRET env var")
+	}
+	if accessExpiry <= 0 {
+		accessExpiry = config.DefaultJWTAccessExp
+	}
+	if refreshExpiry <= 0 {
+		refreshExpiry = config.DefaultJWTRefreshExp
+	}
 	return &authService{
-		repo:       repo,
-		strategies: strategies,
+		repo:          repo,
+		strategies:    strategies,
+		jwtSecret:     jwtSecret,
+		accessExpiry:  accessExpiry,
+		refreshExpiry: refreshExpiry,
 	}
 }
 
@@ -188,4 +214,196 @@ func (s *authService) AuthenticateBySocial(ctx context.Context, req dto.SocialSi
 	}
 
 	return newUser, nil
+}
+
+// CreateUserSession issues a real JWT access token and records a hashed refresh token in database (HM-SCR-02-BE-05).
+func (s *authService) CreateUserSession(ctx context.Context, user *model.User, deviceID, platform, ip, userAgent string) (*dto.SessionData, error) {
+	if user == nil {
+		return nil, autherrors.ErrUnauthorized
+	}
+	if user.Status == model.UserStatusDisabled || user.Status == model.UserStatusDeleted {
+		return nil, autherrors.ErrAccountDisabled
+	}
+
+	userEmail := ""
+	if user.Email != nil {
+		userEmail = *user.Email
+	}
+
+	accessToken, err := token.IssueAccessToken(s.jwtSecret, user.ID, userEmail, string(user.Status), s.accessExpiry)
+	if err != nil {
+		return nil, err
+	}
+
+	rawRefresh, refreshHash, err := token.GenerateRefreshToken()
+	if err != nil {
+		return nil, err
+	}
+
+	var dID *string
+	if strings.TrimSpace(deviceID) != "" {
+		trimmed := strings.TrimSpace(deviceID)
+		dID = &trimmed
+	}
+
+	var plat *string
+	if strings.TrimSpace(platform) != "" {
+		trimmed := strings.TrimSpace(platform)
+		plat = &trimmed
+	}
+
+	var ipAddr *string
+	if strings.TrimSpace(ip) != "" {
+		trimmed := strings.TrimSpace(ip)
+		ipAddr = &trimmed
+	}
+
+	var uAgent *string
+	if strings.TrimSpace(userAgent) != "" {
+		trimmed := strings.TrimSpace(userAgent)
+		uAgent = &trimmed
+	}
+
+	now := time.Now().UTC()
+	refreshTokenModel := &model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: refreshHash,
+		DeviceID:  dID,
+		ExpiresAt: now.Add(s.refreshExpiry),
+	}
+
+	userSessionModel := &model.UserSession{
+		UserID:    user.ID,
+		DeviceID:  dID,
+		Platform:  plat,
+		IPAddress: ipAddr,
+		UserAgent: uAgent,
+	}
+
+	if err := s.repo.CreateSession(ctx, userSessionModel, refreshTokenModel); err != nil {
+		return nil, err
+	}
+
+	return &dto.SessionData{
+		AccessToken:  accessToken,
+		RefreshToken: rawRefresh,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(s.accessExpiry.Seconds()),
+	}, nil
+}
+
+// RestoreSession validates the incoming refresh token hash, enforces token rotation and reuse detection,
+// and issues a new access token and rotated refresh token (HM-SCR-02-BE-05).
+func (s *authService) RestoreSession(ctx context.Context, req dto.RestoreSessionRequest, ip, userAgent string) (*dto.AuthSuccessData, error) {
+	rawToken := strings.TrimSpace(req.RefreshToken)
+	if rawToken == "" {
+		return nil, autherrors.ErrSessionExpired
+	}
+
+	tokenHash := token.HashRefreshToken(rawToken)
+
+	// 1. Look up refresh token record in DB by its hash
+	storedToken, err := s.repo.FindRefreshTokenByHash(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, repository.ErrRefreshTokenNotFound) {
+			return nil, autherrors.ErrSessionExpired
+		}
+		return nil, err
+	}
+
+	// 2. Token Reuse Detection: If token was already revoked, an adversary may have stolen it
+	if storedToken.RevokedAt != nil {
+		// Immediately revoke ALL sessions of this user across all devices
+		_ = s.repo.RevokeAllUserTokens(ctx, storedToken.UserID)
+		return nil, autherrors.ErrSessionRevoked
+	}
+
+	// 3. Check expiration
+	if storedToken.ExpiresAt.Before(time.Now().UTC()) {
+		return nil, autherrors.ErrSessionExpired
+	}
+
+	// 4. Fetch user and verify account status
+	user, err := s.repo.FindUserByID(ctx, storedToken.UserID)
+	if err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return nil, autherrors.ErrSessionExpired
+		}
+		return nil, err
+	}
+
+	if user.Status == model.UserStatusDisabled || user.Status == model.UserStatusDeleted {
+		return nil, autherrors.ErrAccountDisabled
+	}
+
+	userEmail := ""
+	if user.Email != nil {
+		userEmail = *user.Email
+	}
+
+	// 5. Generate new pair (Token Rotation)
+	newAccessToken, err := token.IssueAccessToken(s.jwtSecret, user.ID, userEmail, string(user.Status), s.accessExpiry)
+	if err != nil {
+		return nil, err
+	}
+
+	newRawRefresh, newRefreshHash, err := token.GenerateRefreshToken()
+	if err != nil {
+		return nil, err
+	}
+
+	var dID *string
+	if strings.TrimSpace(req.DeviceID) != "" {
+		trimmed := strings.TrimSpace(req.DeviceID)
+		dID = &trimmed
+	} else if storedToken.DeviceID != nil {
+		dID = storedToken.DeviceID
+	}
+
+	var ipAddr *string
+	if strings.TrimSpace(ip) != "" {
+		trimmed := strings.TrimSpace(ip)
+		ipAddr = &trimmed
+	}
+
+	var uAgent *string
+	if strings.TrimSpace(userAgent) != "" {
+		trimmed := strings.TrimSpace(userAgent)
+		uAgent = &trimmed
+	}
+
+	now := time.Now().UTC()
+	newRefreshTokenModel := &model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: newRefreshHash,
+		DeviceID:  dID,
+		ExpiresAt: now.Add(s.refreshExpiry),
+	}
+
+	newUserSessionModel := &model.UserSession{
+		UserID:    user.ID,
+		DeviceID:  dID,
+		IPAddress: ipAddr,
+		UserAgent: uAgent,
+	}
+
+	// 6. Atomically revoke old token and insert new rotated token + session
+	if err := s.repo.RotateSession(ctx, storedToken.ID, newUserSessionModel, newRefreshTokenModel); err != nil {
+		return nil, err
+	}
+
+	return &dto.AuthSuccessData{
+		Session: dto.SessionData{
+			AccessToken:  newAccessToken,
+			RefreshToken: newRawRefresh,
+			TokenType:    "Bearer",
+			ExpiresIn:    int64(s.accessExpiry.Seconds()),
+		},
+		User: dto.UserData{
+			ID:                  user.ID,
+			Email:               userEmail,
+			AccountStatus:       string(user.Status),
+			FirstSetupCompleted: user.FirstSetupCompleted,
+		},
+	}, nil
 }

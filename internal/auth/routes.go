@@ -2,10 +2,12 @@ package auth
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"healthmata/internal/auth/handler"
+	"healthmata/internal/auth/middleware"
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/service"
 	"healthmata/internal/auth/strategy"
@@ -20,16 +22,30 @@ const (
 	RecoveryRoutePath       = "/recovery"
 	RestoreSessionRoutePath = "/session/restore"
 	LinkProviderRoutePath   = "/providers/link"
+
+	DefaultRateLimitRequests = 5
+	DefaultRateLimitWindow   = 1 * time.Minute
 )
 
-// RegisterRoutes mounts all authentication contract routes onto the provided Gin router.
+// RegisterRoutes mounts all authentication contract routes onto the provided Gin router with rate limiting.
 func RegisterRoutes(router gin.IRouter, authHandler *handler.AuthHandler) {
+	rateLimiter := middleware.RateLimitMiddleware(DefaultRateLimitRequests, DefaultRateLimitWindow)
+	RegisterRoutesWithMiddleware(router, authHandler, rateLimiter)
+}
+
+// RegisterRoutesWithMiddleware mounts auth routes with custom middleware (supports Dependency Inversion in tests).
+func RegisterRoutesWithMiddleware(router gin.IRouter, authHandler *handler.AuthHandler, rateLimiter gin.HandlerFunc) {
 	authGroup := router.Group(RouteGroupPrefix)
 	{
 		authGroup.GET(HealthRoutePath, authHandler.Health)
-		authGroup.POST(SignInEmailRoutePath, authHandler.SignInEmail)
+		if rateLimiter != nil {
+			authGroup.POST(SignInEmailRoutePath, rateLimiter, authHandler.SignInEmail)
+			authGroup.POST(RecoveryRoutePath, rateLimiter, authHandler.Recovery)
+		} else {
+			authGroup.POST(SignInEmailRoutePath, authHandler.SignInEmail)
+			authGroup.POST(RecoveryRoutePath, authHandler.Recovery)
+		}
 		authGroup.POST(SignInSocialRoutePath, authHandler.SignInSocial)
-		authGroup.POST(RecoveryRoutePath, authHandler.Recovery)
 		authGroup.POST(RestoreSessionRoutePath, authHandler.RestoreSession)
 		authGroup.POST(LinkProviderRoutePath, authHandler.LinkProvider)
 	}
@@ -39,7 +55,7 @@ func RegisterRoutes(router gin.IRouter, authHandler *handler.AuthHandler) {
 func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) {
 	repo := repository.NewAuthRepository(db)
 	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, cfg.FacebookAppID, cfg.FacebookAppSecret, nil)
-	svc := service.NewAuthService(repo, strategies)
+	svc := service.NewAuthService(repo, strategies, cfg.JWTSecret, cfg.JWTAccessExpiry, cfg.JWTRefreshExpiry)
 	RegisterRoutes(router, handler.NewAuthHandler(svc))
 }
 

@@ -46,6 +46,8 @@ type mockAuthRepository struct {
 	users          map[string]*model.User
 	usersByID      map[string]*model.User
 	socialAccounts map[string]*model.SocialAccount
+	refreshTokens  map[string]*model.RefreshToken
+	userSessions   map[string]*model.UserSession
 }
 
 func newMockAuthRepo() *mockAuthRepository {
@@ -104,6 +106,8 @@ func newMockAuthRepo() *mockAuthRepository {
 				CreatedAt:      time.Now(),
 			},
 		},
+		refreshTokens: make(map[string]*model.RefreshToken),
+		userSessions:  make(map[string]*model.UserSession),
 	}
 }
 
@@ -182,6 +186,65 @@ func (m *mockAuthRepository) CreateUserWithSocialAccount(ctx context.Context, us
 	}
 	account.UserID = user.ID
 	return m.CreateSocialAccount(ctx, account)
+}
+
+func (m *mockAuthRepository) CreateSession(_ context.Context, session *model.UserSession, token *model.RefreshToken) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if token.ID == "" {
+		token.ID = fmt.Sprintf("rt-%d", time.Now().UnixNano())
+	}
+	session.RefreshTokenID = token.ID
+	if session.ID == "" {
+		session.ID = fmt.Sprintf("sess-%d", time.Now().UnixNano())
+	}
+	m.refreshTokens[token.TokenHash] = token
+	m.userSessions[session.ID] = session
+	return nil
+}
+
+func (m *mockAuthRepository) FindRefreshTokenByHash(_ context.Context, tokenHash string) (*model.RefreshToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rt, ok := m.refreshTokens[tokenHash]
+	if !ok {
+		return nil, repository.ErrRefreshTokenNotFound
+	}
+	clone := *rt
+	return &clone, nil
+}
+
+func (m *mockAuthRepository) RotateSession(_ context.Context, oldTokenID string, newSession *model.UserSession, newToken *model.RefreshToken) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for _, rt := range m.refreshTokens {
+		if rt.ID == oldTokenID {
+			rt.RevokedAt = &now
+		}
+	}
+	if newToken.ID == "" {
+		newToken.ID = fmt.Sprintf("rt-%d", time.Now().UnixNano())
+	}
+	newSession.RefreshTokenID = newToken.ID
+	if newSession.ID == "" {
+		newSession.ID = fmt.Sprintf("sess-%d", time.Now().UnixNano())
+	}
+	m.refreshTokens[newToken.TokenHash] = newToken
+	m.userSessions[newSession.ID] = newSession
+	return nil
+}
+
+func (m *mockAuthRepository) RevokeAllUserTokens(_ context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for _, rt := range m.refreshTokens {
+		if rt.UserID == userID {
+			rt.RevokedAt = &now
+		}
+	}
+	return nil
 }
 
 // mockProviderStrategy simulates third-party provider responses for unit testing.
@@ -270,7 +333,7 @@ func setupTestRouter() *gin.Engine {
 
 	repo := newMockAuthRepo()
 	strategies := newMockStrategies()
-	svc := service.NewAuthService(repo, strategies)
+	svc := service.NewAuthService(repo, strategies, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
 	auth.InitModuleWithService(r, svc)
 	return r
 }
@@ -431,7 +494,7 @@ func TestEmailSignInContract(t *testing.T) {
 // to neutralize user enumeration via response timing differences.
 func TestTimingAttackMitigation(t *testing.T) {
 	repo := newMockAuthRepo()
-	svc := service.NewAuthService(repo, nil)
+	svc := service.NewAuthService(repo, nil, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
 
 	ctx := context.Background()
 
@@ -453,7 +516,7 @@ func TestTimingAttackMitigation(t *testing.T) {
 // TestCheckEmailExists verifies duplicate email check logic.
 func TestCheckEmailExists(t *testing.T) {
 	repo := newMockAuthRepo()
-	svc := service.NewAuthService(repo, nil)
+	svc := service.NewAuthService(repo, nil, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
 	ctx := context.Background()
 
 	// Existing email (with uppercase and whitespace to check normalization)
@@ -803,22 +866,63 @@ func TestAccountRecoveryContract(t *testing.T) {
 func TestRestoreSessionContract(t *testing.T) {
 	router := setupTestRouter()
 
-	// 1. Happy path (200 OK)
-	rec := postJSON(router, restorePath, dto.RestoreSessionRequest{
-		RefreshToken: "valid_refresh_token",
+	// 1. First sign in to obtain a valid session with real refresh token
+	signInRec := postJSON(router, signInEmailPath, dto.EmailSignInRequest{
+		Email:    "test@example.com",
+		Password: "CorrectPassword123!",
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", rec.Code)
+	if signInRec.Code != http.StatusOK {
+		t.Fatalf("sign-in failed: expected 200, got %d (body: %s)", signInRec.Code, signInRec.Body.String())
+	}
+	var signInResp struct {
+		Success bool                `json:"success"`
+		Data    dto.AuthSuccessData `json:"data"`
+	}
+	if err := json.Unmarshal(signInRec.Body.Bytes(), &signInResp); err != nil {
+		t.Fatalf("failed to parse sign in response: %v", err)
+	}
+	validRefreshToken := signInResp.Data.Session.RefreshToken
+	if validRefreshToken == "" {
+		t.Fatalf("expected non-empty refresh token from sign in")
 	}
 
-	// 2. Expired session (401 SESSION_EXPIRED)
+	// 2. Happy path: Restore session with real refresh token (200 OK)
+	rec := postJSON(router, restorePath, dto.RestoreSessionRequest{
+		RefreshToken: validRefreshToken,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d (body: %s)", rec.Code, rec.Body.String())
+	}
+	var restoreResp struct {
+		Success bool                `json:"success"`
+		Data    dto.AuthSuccessData `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &restoreResp)
+	rotatedRefreshToken := restoreResp.Data.Session.RefreshToken
+	if rotatedRefreshToken == "" || rotatedRefreshToken == validRefreshToken {
+		t.Fatalf("expected new rotated refresh token, got %s", rotatedRefreshToken)
+	}
+
+	// 3. Token Reuse Detection: re-using the old revoked refresh token triggers reuse detection
+	reuseRec := postJSON(router, restorePath, dto.RestoreSessionRequest{
+		RefreshToken: validRefreshToken,
+	})
+	if reuseRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected status 401 for revoked token reuse, got %d", reuseRec.Code)
+	}
+	var errResp response.ErrorResponse
+	_ = json.Unmarshal(reuseRec.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(autherrors.SESSION_REVOKED) {
+		t.Errorf("expected error code %s, got %s", autherrors.SESSION_REVOKED, errResp.Error.Code)
+	}
+
+	// 4. Unknown/Expired token (401 SESSION_EXPIRED)
 	recExpired := postJSON(router, restorePath, dto.RestoreSessionRequest{
-		RefreshToken: "expired",
+		RefreshToken: "unknown_or_expired_refresh_token_12345",
 	})
 	if recExpired.Code != http.StatusUnauthorized {
 		t.Fatalf("expected status 401, got %d", recExpired.Code)
 	}
-	var errResp response.ErrorResponse
 	_ = json.Unmarshal(recExpired.Body.Bytes(), &errResp)
 	if errResp.Error.Code != string(autherrors.SESSION_EXPIRED) {
 		t.Errorf("expected error code %s, got %s", autherrors.SESSION_EXPIRED, errResp.Error.Code)
@@ -830,7 +934,8 @@ func TestRequireAuthFailsClosed(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	reached := false
-	router.GET(guardedRoutePath, middleware.RequireAuth(), func(c *gin.Context) { reached = true })
+	repo := newMockAuthRepo()
+	router.GET(guardedRoutePath, middleware.RequireAuth("test_jwt_secret", repo), func(c *gin.Context) { reached = true })
 
 	req := httptest.NewRequest(http.MethodGet, guardedRoutePath, nil)
 	rec := httptest.NewRecorder()
@@ -865,7 +970,7 @@ func TestLivePostgresEmailAndSocialLookup(t *testing.T) {
 	}
 
 	repo := repository.NewAuthRepository(db)
-	svc := service.NewAuthService(repo, nil)
+	svc := service.NewAuthService(repo, nil, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
 
 	testEmail := "live_test_social_user@example.com"
 	rawPassword := "SecurePassword123!"

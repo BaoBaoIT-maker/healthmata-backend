@@ -13,6 +13,10 @@ var (
 	ErrEmailMissing         = errors.New("email missing from provider")
 	ErrAccountLinkRequired  = errors.New("account link required")
 	ErrUnsupportedProvider  = errors.New("unsupported provider")
+	ErrSessionExpired       = errors.New("session expired")
+	ErrSessionRevoked       = errors.New("session revoked")
+	ErrRateLimited          = errors.New("rate limited")
+	ErrUnauthorized         = errors.New("unauthorized")
 )
 
 const (
@@ -91,6 +95,10 @@ var errCodeMap = []struct {
 	{ErrEmailMissing, EMAIL_MISSING},
 	{ErrAccountLinkRequired, ACCOUNT_LINK_REQUIRED},
 	{ErrUnsupportedProvider, AUTH_VALIDATION_ERROR},
+	{ErrSessionExpired, SESSION_EXPIRED},
+	{ErrSessionRevoked, SESSION_REVOKED},
+	{ErrRateLimited, RATE_LIMITED},
+	{ErrUnauthorized, AUTH_UNAUTHORIZED},
 }
 
 // errMsgMap maps an ErrorCode to its user-facing message.
@@ -102,6 +110,10 @@ var errMsgMap = map[ErrorCode]string{
 	ACCOUNT_LINK_REQUIRED:  MsgAccountLinkRequired,
 	AUTH_VALIDATION_ERROR:  MsgValidationError,
 	AUTH_INTERNAL_ERROR:    MsgInternalError,
+	SESSION_EXPIRED:        "Session has expired. Please sign in again.",
+	SESSION_REVOKED:        "Session has been revoked. Please sign in again.",
+	RATE_LIMITED:           "Too many requests. Please wait before trying again.",
+	AUTH_UNAUTHORIZED:      "Authentication required. Please sign in.",
 }
 
 // CodeFor resolves a domain error to its canonical ErrorCode.

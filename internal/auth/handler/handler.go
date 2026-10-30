@@ -59,13 +59,20 @@ func (h *AuthHandler) SignInEmail(c *gin.Context) {
 		userEmail = *user.Email
 	}
 
+	// ponytail: Idempotency-Key header is accepted but not persisted.
+	// Ceiling: duplicate submissions possible on mobile retry.
+	// Upgrade path: store key+response_hash in Redis/DB (scope: AUTH-08).
+	_ = c.GetHeader("Idempotency-Key")
+
+	session, err := h.service.CreateUserSession(c.Request.Context(), user, req.DeviceID, req.Platform, c.ClientIP(), c.Request.UserAgent())
+	if err != nil {
+		code := autherrors.CodeFor(err)
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgFor(code))
+		return
+	}
+
 	data := dto.AuthSuccessData{
-		Session: dto.SessionData{
-			AccessToken:  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock_access_token",
-			RefreshToken: "mock_refresh_token_7c82a17a65d14308821b15e03643b520",
-			TokenType:    "Bearer",
-			ExpiresIn:    900,
-		},
+		Session: *session,
 		User: dto.UserData{
 			ID:                  user.ID,
 			Email:               userEmail,
@@ -98,13 +105,20 @@ func (h *AuthHandler) SignInSocial(c *gin.Context) {
 		userEmail = *user.Email
 	}
 
+	// ponytail: Idempotency-Key header is accepted but not persisted.
+	// Ceiling: duplicate submissions possible on mobile retry.
+	// Upgrade path: store key+response_hash in Redis/DB (scope: AUTH-08).
+	_ = c.GetHeader("Idempotency-Key")
+
+	session, err := h.service.CreateUserSession(c.Request.Context(), user, req.DeviceID, req.Platform, c.ClientIP(), c.Request.UserAgent())
+	if err != nil {
+		code := autherrors.CodeFor(err)
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgFor(code))
+		return
+	}
+
 	data := dto.AuthSuccessData{
-		Session: dto.SessionData{
-			AccessToken:  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock_social_access_token",
-			RefreshToken: "mock_social_refresh_token_8821b15e03643b520",
-			TokenType:    "Bearer",
-			ExpiresIn:    900,
-		},
+		Session: *session,
 		User: dto.UserData{
 			ID:                  user.ID,
 			Email:               userEmail,
@@ -131,6 +145,11 @@ func (h *AuthHandler) Recovery(c *gin.Context) {
 		return
 	}
 
+	// ponytail: Idempotency-Key header is accepted but not persisted.
+	// Ceiling: duplicate submissions possible on mobile retry.
+	// Upgrade path: store key+response_hash in Redis/DB (scope: AUTH-08).
+	_ = c.GetHeader("Idempotency-Key")
+
 	// Anti-User Enumeration: Generic success response regardless of account existence
 	data := dto.RecoveryData{
 		DeliveryChannel:          "email",
@@ -140,8 +159,7 @@ func (h *AuthHandler) Recovery(c *gin.Context) {
 }
 
 // RestoreSession handles POST /auth/session/restore.
-// ponytail: Contract stub for HM-SCR-02-BE-05. Simulates token rotation, expired, and revoked scenarios.
-// Upgrade path: HM-SCR-02-BE-05 will verify SHA-256 token_hash in PostgreSQL refresh_tokens table.
+// Implements HM-SCR-02-BE-05 refresh token rotation, expiry validation, and reuse detection.
 func (h *AuthHandler) RestoreSession(c *gin.Context) {
 	var req dto.RestoreSessionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -149,33 +167,13 @@ func (h *AuthHandler) RestoreSession(c *gin.Context) {
 		return
 	}
 
-	if req.RefreshToken == "expired" {
-		code := autherrors.SESSION_EXPIRED
-		response.Error(c, code.HTTPStatus(), string(code), "Session has expired. Please sign in again.")
-		return
-	}
-	if req.RefreshToken == "revoked" {
-		code := autherrors.SESSION_REVOKED
-		response.Error(c, code.HTTPStatus(), string(code), "Session has been revoked. Please sign in again.")
+	data, err := h.service.RestoreSession(c.Request.Context(), req, c.ClientIP(), c.Request.UserAgent())
+	if err != nil {
+		code := autherrors.CodeFor(err)
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgFor(code))
 		return
 	}
 
-	// ponytail: stub response — real implementation will decode the refresh token, look up the session,
-	// rotate token pair, and return actual user data from DB. Placeholder values signal stub state clearly.
-	data := dto.AuthSuccessData{
-		Session: dto.SessionData{
-			AccessToken:  "stub.access_token",
-			RefreshToken: "stub.refresh_token",
-			TokenType:    "Bearer",
-			ExpiresIn:    900,
-		},
-		User: dto.UserData{
-			ID:                  "00000000-0000-0000-0000-000000000000",
-			Email:               "",
-			AccountStatus:       "stub",
-			FirstSetupCompleted: false,
-		},
-	}
 	response.Success(c, http.StatusOK, dto.MessageSessionRestored, data)
 }
 
@@ -183,6 +181,11 @@ func (h *AuthHandler) RestoreSession(c *gin.Context) {
 // ponytail: Contract stub for HM-SCR-02-BE-01. Mock hooks simulate 200, 409 already linked, and 409 email conflict.
 // Upgrade path: HM-SCR-02-BE-04 will verify authenticated session and attach provider to social_accounts table.
 func (h *AuthHandler) LinkProvider(c *gin.Context) {
+	// ponytail: Idempotency-Key header is accepted but not persisted.
+	// Ceiling: duplicate submissions possible on mobile retry.
+	// Upgrade path: store key+response_hash in Redis/DB (scope: AUTH-08).
+	_ = c.GetHeader("Idempotency-Key")
+
 	var req dto.LinkProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)

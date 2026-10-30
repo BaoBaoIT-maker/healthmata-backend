@@ -11,6 +11,7 @@ import (
 var (
 	ErrUserNotFound          = errors.New("user not found")
 	ErrSocialAccountNotFound = errors.New("social account not found")
+	ErrRefreshTokenNotFound  = errors.New("refresh token not found")
 	ErrNilDB                 = errors.New("database connection is not initialized")
 )
 
@@ -24,6 +25,10 @@ type AuthRepository interface {
 	FindSocialAccount(ctx context.Context, provider, providerUserID string) (*model.SocialAccount, error)
 	CreateSocialAccount(ctx context.Context, account *model.SocialAccount) error
 	CreateUserWithSocialAccount(ctx context.Context, user *model.User, account *model.SocialAccount) error
+	CreateSession(ctx context.Context, session *model.UserSession, token *model.RefreshToken) error
+	FindRefreshTokenByHash(ctx context.Context, tokenHash string) (*model.RefreshToken, error)
+	RotateSession(ctx context.Context, oldTokenID string, newSession *model.UserSession, newToken *model.RefreshToken) error
+	RevokeAllUserTokens(ctx context.Context, userID string) error
 }
 
 type authRepository struct {
@@ -252,6 +257,175 @@ func (r *authRepository) CreateUserWithSocialAccount(ctx context.Context, user *
 		account.ProviderUserID,
 		account.ProviderEmail,
 	).Scan(&account.ID, &account.CreatedAt); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (r *authRepository) CreateSession(ctx context.Context, session *model.UserSession, token *model.RefreshToken) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	tokenQuery := `
+		INSERT INTO refresh_tokens (id, user_id, token_hash, device_id, expires_at, created_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4, $5, NOW())
+		RETURNING id, created_at
+	`
+	if err := tx.QueryRowContext(
+		ctx, tokenQuery,
+		token.ID,
+		token.UserID,
+		token.TokenHash,
+		token.DeviceID,
+		token.ExpiresAt,
+	).Scan(&token.ID, &token.CreatedAt); err != nil {
+		return err
+	}
+
+	session.RefreshTokenID = token.ID
+	sessionQuery := `
+		INSERT INTO user_sessions (id, user_id, refresh_token_id, device_id, platform, ip_address, user_agent, last_active_at, created_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3::uuid, $4, $5, $6, $7, NOW(), NOW())
+		RETURNING id, created_at
+	`
+	if err := tx.QueryRowContext(
+		ctx, sessionQuery,
+		session.ID,
+		session.UserID,
+		session.RefreshTokenID,
+		session.DeviceID,
+		session.Platform,
+		session.IPAddress,
+		session.UserAgent,
+	).Scan(&session.ID, &session.CreatedAt); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (r *authRepository) FindRefreshTokenByHash(ctx context.Context, tokenHash string) (*model.RefreshToken, error) {
+	if r.db == nil {
+		return nil, ErrNilDB
+	}
+
+	query := `
+		SELECT id, user_id, token_hash, device_id, expires_at, revoked_at, created_at
+		FROM refresh_tokens
+		WHERE token_hash = $1
+		LIMIT 1
+	`
+	var t model.RefreshToken
+	err := r.db.QueryRowContext(ctx, query, tokenHash).Scan(
+		&t.ID,
+		&t.UserID,
+		&t.TokenHash,
+		&t.DeviceID,
+		&t.ExpiresAt,
+		&t.RevokedAt,
+		&t.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrRefreshTokenNotFound
+		}
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *authRepository) RotateSession(ctx context.Context, oldTokenID string, newSession *model.UserSession, newToken *model.RefreshToken) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	// 1. Revoke previous refresh token
+	revokeTokenQuery := `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1::uuid`
+	if _, err := tx.ExecContext(ctx, revokeTokenQuery, oldTokenID); err != nil {
+		return err
+	}
+
+	// 2. Mark previous session associated with the old token as revoked
+	revokeSessionQuery := `UPDATE user_sessions SET revoked_at = NOW() WHERE refresh_token_id = $1::uuid`
+	if _, err := tx.ExecContext(ctx, revokeSessionQuery, oldTokenID); err != nil {
+		return err
+	}
+
+	// 3. Insert newly rotated refresh token
+	insertTokenQuery := `
+		INSERT INTO refresh_tokens (id, user_id, token_hash, device_id, expires_at, created_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4, $5, NOW())
+		RETURNING id, created_at
+	`
+	if err := tx.QueryRowContext(
+		ctx, insertTokenQuery,
+		newToken.ID,
+		newToken.UserID,
+		newToken.TokenHash,
+		newToken.DeviceID,
+		newToken.ExpiresAt,
+	).Scan(&newToken.ID, &newToken.CreatedAt); err != nil {
+		return err
+	}
+
+	// 4. Insert new user session with updated last_active_at
+	newSession.RefreshTokenID = newToken.ID
+	insertSessionQuery := `
+		INSERT INTO user_sessions (id, user_id, refresh_token_id, device_id, platform, ip_address, user_agent, last_active_at, created_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3::uuid, $4, $5, $6, $7, NOW(), NOW())
+		RETURNING id, created_at
+	`
+	if err := tx.QueryRowContext(
+		ctx, insertSessionQuery,
+		newSession.ID,
+		newSession.UserID,
+		newSession.RefreshTokenID,
+		newSession.DeviceID,
+		newSession.Platform,
+		newSession.IPAddress,
+		newSession.UserAgent,
+	).Scan(&newSession.ID, &newSession.CreatedAt); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (r *authRepository) RevokeAllUserTokens(ctx context.Context, userID string) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID); err != nil {
 		return err
 	}
 
