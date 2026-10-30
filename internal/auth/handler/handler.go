@@ -18,6 +18,9 @@ type AuthHandler struct {
 	service service.AuthService
 }
 
+// recoveryCooldownSeconds is the number of seconds before a client may re-request a recovery email (HM-SCR-02 Section 15.4).
+const recoveryCooldownSeconds = 60
+
 // NewAuthHandler constructs a new AuthHandler wired with an AuthService.
 func NewAuthHandler(svc service.AuthService) *AuthHandler {
 	return &AuthHandler{
@@ -33,7 +36,7 @@ func (h *AuthHandler) Health(c *gin.Context) {
 
 // SignInEmail handles POST /auth/sign-in/email.
 // Implements HM-SCR-02-BE-02 email lookup, password comparison, status check, and anti-enumeration.
-// ponytail: JWT generation & persistent user_sessions table insert will be implemented in HM-SCR-02-BE-05.
+// Session is issued via CreateUserSession (HM-SCR-02-BE-05).
 func (h *AuthHandler) SignInEmail(c *gin.Context) {
 	var req dto.EmailSignInRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -85,7 +88,7 @@ func (h *AuthHandler) SignInEmail(c *gin.Context) {
 
 // SignInSocial handles POST /auth/sign-in/social.
 // Implements HM-SCR-02-BE-03 server-side token verification, allowlist, subject lookup, and conflict checks.
-// ponytail: JWT generation & persistent user_sessions table insert will be implemented in HM-SCR-02-BE-05.
+// Session is issued via CreateUserSession (HM-SCR-02-BE-05).
 func (h *AuthHandler) SignInSocial(c *gin.Context) {
 	var req dto.SocialSignInRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -153,7 +156,7 @@ func (h *AuthHandler) Recovery(c *gin.Context) {
 	// Anti-User Enumeration: Generic success response regardless of account existence
 	data := dto.RecoveryData{
 		DeliveryChannel:          "email",
-		ResendAvailableInSeconds: 60,
+		ResendAvailableInSeconds: recoveryCooldownSeconds,
 	}
 	response.Success(c, http.StatusOK, dto.MessageRecoverySent, data)
 }

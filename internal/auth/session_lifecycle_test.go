@@ -21,7 +21,7 @@ import (
 // TestJWTTokenLifecycleAndSecurityChecks covers standard JWT issuance, verification,
 // fail-closed protection against "alg: none", tampered signatures, and expired tokens.
 func TestJWTTokenLifecycleAndSecurityChecks(t *testing.T) {
-	secret := "test_super_secure_jwt_secret_32_chars!!"
+	secret := testJWTSecret
 	userID := "user-uuid-1234"
 	email := "test@example.com"
 	status := "active"
@@ -133,7 +133,7 @@ func TestRateLimitMiddlewareEnforcement(t *testing.T) {
 // TestRequireAuthMiddlewarePermissions verifies authentication enforcement and disabled account checking.
 func TestRequireAuthMiddlewarePermissions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	secret := "test_super_secure_jwt_secret_32_chars!!"
+	secret := testJWTSecret
 	repo := newMockAuthRepo()
 
 	router := gin.New()

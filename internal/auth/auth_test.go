@@ -38,6 +38,10 @@ const (
 	restorePath      = auth.RouteGroupPrefix + auth.RestoreSessionRoutePath
 	linkProviderPath = auth.RouteGroupPrefix + auth.LinkProviderRoutePath
 	guardedRoutePath = auth.RouteGroupPrefix + "/test-guarded"
+
+	// testJWTSecret is a fixed secret used across all unit tests.
+	// Not a real secret — test-only, never deployed.
+	testJWTSecret = "test_jwt_secret_32_characters_long!"
 )
 
 // mockAuthRepository implements repository.AuthRepository strictly for unit testing.
@@ -333,7 +337,7 @@ func setupTestRouter() *gin.Engine {
 
 	repo := newMockAuthRepo()
 	strategies := newMockStrategies()
-	svc := service.NewAuthService(repo, strategies, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
+	svc := service.NewAuthService(repo, strategies, testJWTSecret, 15*time.Minute, 7*24*time.Hour)
 	auth.InitModuleWithService(r, svc)
 	return r
 }
@@ -494,7 +498,7 @@ func TestEmailSignInContract(t *testing.T) {
 // to neutralize user enumeration via response timing differences.
 func TestTimingAttackMitigation(t *testing.T) {
 	repo := newMockAuthRepo()
-	svc := service.NewAuthService(repo, nil, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
+	svc := service.NewAuthService(repo, nil, testJWTSecret, 15*time.Minute, 7*24*time.Hour)
 
 	ctx := context.Background()
 
@@ -516,7 +520,7 @@ func TestTimingAttackMitigation(t *testing.T) {
 // TestCheckEmailExists verifies duplicate email check logic.
 func TestCheckEmailExists(t *testing.T) {
 	repo := newMockAuthRepo()
-	svc := service.NewAuthService(repo, nil, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
+	svc := service.NewAuthService(repo, nil, testJWTSecret, 15*time.Minute, 7*24*time.Hour)
 	ctx := context.Background()
 
 	// Existing email (with uppercase and whitespace to check normalization)
@@ -935,7 +939,7 @@ func TestRequireAuthFailsClosed(t *testing.T) {
 	router := gin.New()
 	reached := false
 	repo := newMockAuthRepo()
-	router.GET(guardedRoutePath, middleware.RequireAuth("test_jwt_secret", repo), func(c *gin.Context) { reached = true })
+	router.GET(guardedRoutePath, middleware.RequireAuth(testJWTSecret, repo), func(c *gin.Context) { reached = true })
 
 	req := httptest.NewRequest(http.MethodGet, guardedRoutePath, nil)
 	rec := httptest.NewRecorder()
@@ -970,7 +974,7 @@ func TestLivePostgresEmailAndSocialLookup(t *testing.T) {
 	}
 
 	repo := repository.NewAuthRepository(db)
-	svc := service.NewAuthService(repo, nil, "test_jwt_secret_32_characters_long!", 15*time.Minute, 7*24*time.Hour)
+	svc := service.NewAuthService(repo, nil, testJWTSecret, 15*time.Minute, 7*24*time.Hour)
 
 	testEmail := "live_test_social_user@example.com"
 	rawPassword := "SecurePassword123!"

@@ -33,30 +33,10 @@ type clientLimiter struct {
 }
 
 // RateLimitMiddleware protects endpoints against brute-force attacks and enumeration.
-// ponytail: in-memory sliding window rate limiter; ceiling: single-instance only.
+// ponytail: in-memory fixed-window rate limiter; ceiling: single-instance only, stale entries cleaned lazily on each request.
 // Upgrade path: replace store with Redis INCR+EXPIRE when multi-instance deployed (scope: AUTH-08).
 func RateLimitMiddleware(maxRequests int, window time.Duration) gin.HandlerFunc {
 	var clients sync.Map
-
-	// Periodic cleanup of stale IP entries every 5 minutes to avoid memory leaks
-	ticker := time.NewTicker(5 * time.Minute)
-	go func() {
-		for range ticker.C {
-			now := time.Now()
-			clients.Range(func(key, value any) bool {
-				limiter, ok := value.(*clientLimiter)
-				if ok {
-					limiter.mu.Lock()
-					expired := now.After(limiter.resetTime)
-					limiter.mu.Unlock()
-					if expired {
-						clients.Delete(key)
-					}
-				}
-				return true
-			})
-		}
-	}()
 
 	return func(c *gin.Context) {
 		clientIP := c.ClientIP()
