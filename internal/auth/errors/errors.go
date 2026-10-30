@@ -17,6 +17,8 @@ var (
 	ErrSessionRevoked       = errors.New("session revoked")
 	ErrRateLimited          = errors.New("rate limited")
 	ErrUnauthorized         = errors.New("unauthorized")
+	ErrProviderAlreadyLinked = errors.New("provider already linked")
+	ErrEmailConflict         = errors.New("email conflict")
 )
 
 const (
@@ -29,6 +31,8 @@ const (
 	MsgEmailMissing         = "Provider account did not return a verified email address."
 	MsgAccountLinkRequired  = "This email is already used for a HealMata account. Log in to that account to continue linking."
 	MsgUnsupportedProvider  = "Provider must be google or facebook."
+	MsgProviderAlreadyLinked = "This social account is already linked to another HealMata user."
+	MsgEmailConflict         = "The social provider email does not match the authenticated account email."
 )
 
 // ErrorCode represents standardized domain error codes for the authentication module.
@@ -99,21 +103,25 @@ var errCodeMap = []struct {
 	{ErrSessionRevoked, SESSION_REVOKED},
 	{ErrRateLimited, RATE_LIMITED},
 	{ErrUnauthorized, AUTH_UNAUTHORIZED},
+	{ErrProviderAlreadyLinked, PROVIDER_ALREADY_LINKED},
+	{ErrEmailConflict, EMAIL_CONFLICT},
 }
 
 // errMsgMap maps an ErrorCode to its user-facing message.
 var errMsgMap = map[ErrorCode]string{
-	INVALID_CREDENTIALS:    MsgInvalidCredentials,
-	ACCOUNT_DISABLED:       MsgAccountDisabled,
-	INVALID_PROVIDER_TOKEN: MsgInvalidProviderToken,
-	EMAIL_MISSING:          MsgEmailMissing,
-	ACCOUNT_LINK_REQUIRED:  MsgAccountLinkRequired,
-	AUTH_VALIDATION_ERROR:  MsgValidationError,
-	AUTH_INTERNAL_ERROR:    MsgInternalError,
-	SESSION_EXPIRED:        "Session has expired. Please sign in again.",
-	SESSION_REVOKED:        "Session has been revoked. Please sign in again.",
-	RATE_LIMITED:           "Too many requests. Please wait before trying again.",
-	AUTH_UNAUTHORIZED:      "Authentication required. Please sign in.",
+	INVALID_CREDENTIALS:     MsgInvalidCredentials,
+	ACCOUNT_DISABLED:        MsgAccountDisabled,
+	INVALID_PROVIDER_TOKEN:  MsgInvalidProviderToken,
+	EMAIL_MISSING:           MsgEmailMissing,
+	ACCOUNT_LINK_REQUIRED:   MsgAccountLinkRequired,
+	AUTH_VALIDATION_ERROR:   MsgValidationError,
+	AUTH_INTERNAL_ERROR:     MsgInternalError,
+	SESSION_EXPIRED:         "Session has expired. Please sign in again.",
+	SESSION_REVOKED:         "Session has been revoked. Please sign in again.",
+	RATE_LIMITED:            "Too many requests. Please wait before trying again.",
+	AUTH_UNAUTHORIZED:       "Authentication required. Please sign in.",
+	PROVIDER_ALREADY_LINKED: MsgProviderAlreadyLinked,
+	EMAIL_CONFLICT:          MsgEmailConflict,
 }
 
 // CodeFor resolves a domain error to its canonical ErrorCode.

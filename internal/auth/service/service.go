@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -21,6 +22,21 @@ import (
 // Pre-computed with bcrypt.DefaultCost (10) for timing equalization (~80-100ms) to defeat user enumeration.
 const dummyBcryptHash = "$2a$10$OC0fIiPJTgEUX6.SIaCxK.yd4bC1LOujg0fE0BXCfwfOZCXEnsHCW"
 
+const (
+	// Audit log identifiers and status values complying with AGENTS.md zero-magic-string policy
+	AuditEventLogName       = "audit_event"
+	AuditEventAccountLinked = "account_linked"
+	AuditEventLinkFailed    = "account_link_failed"
+
+	AuditReasonInvalidToken   = "invalid_provider_token"
+	AuditReasonEmailConflict  = "email_conflict"
+	AuditReasonProviderLinked = "provider_already_linked"
+	AuditReasonEmailMissing   = "email_missing"
+
+	AuditStatusSuccess    = "success"
+	AuditStatusIdempotent = "idempotent_already_linked"
+)
+
 // AuthService defines the business logic contract for the auth module.
 type AuthService interface {
 	HealthCheck(ctx context.Context) dto.HealthResponse
@@ -30,6 +46,7 @@ type AuthService interface {
 	AuthenticateBySocial(ctx context.Context, req dto.SocialSignInRequest) (*model.User, error)
 	CreateUserSession(ctx context.Context, user *model.User, deviceID, platform, ip, userAgent string) (*dto.SessionData, error)
 	RestoreSession(ctx context.Context, req dto.RestoreSessionRequest, ip, userAgent string) (*dto.AuthSuccessData, error)
+	LinkProvider(ctx context.Context, currentUser *model.User, req dto.LinkProviderRequest) (*dto.LinkProviderData, error)
 }
 
 type authService struct {
@@ -405,5 +422,135 @@ func (s *authService) RestoreSession(ctx context.Context, req dto.RestoreSession
 			AccountStatus:       string(user.Status),
 			FirstSetupCompleted: user.FirstSetupCompleted,
 		},
+	}, nil
+}
+
+// LinkProvider links an external OAuth provider identity to the authenticated user account (HM-SCR-02-BE-04).
+// Business Rules:
+// 1. Proof of existing account: currentUser must be authenticated and active.
+// 2. Proof of provider identity: identity_token must be verified by the appropriate strategy.
+// 3. Email conflict: If currentUser has an email and provider returns a different verified email -> EMAIL_CONFLICT.
+// 4. Provider already linked: If provider + provider_user_id is linked to another user -> PROVIDER_ALREADY_LINKED.
+// 5. Idempotent: If provider + provider_user_id is already linked to currentUser -> return success immediately.
+// 6. Audit: Logs all linking outcomes via structured slog omitting tokens/credentials.
+func (s *authService) LinkProvider(ctx context.Context, currentUser *model.User, req dto.LinkProviderRequest) (*dto.LinkProviderData, error) {
+	if currentUser == nil {
+		return nil, autherrors.ErrUnauthorized
+	}
+	if currentUser.Status == model.UserStatusDisabled || currentUser.Status == model.UserStatusDeleted {
+		return nil, autherrors.ErrAccountDisabled
+	}
+
+	providerName := strings.ToLower(strings.TrimSpace(req.Provider))
+	providerStrategy, ok := s.strategies[providerName]
+	if !ok || providerStrategy == nil {
+		return nil, autherrors.ErrUnsupportedProvider
+	}
+
+	identityToken := strings.TrimSpace(req.IdentityToken)
+	if identityToken == "" {
+		return nil, autherrors.ErrInvalidProviderToken
+	}
+
+	identity, err := providerStrategy.Verify(ctx, identityToken, "")
+	if err != nil {
+		reason := AuditReasonInvalidToken
+		if errors.Is(err, autherrors.ErrEmailMissing) {
+			reason = AuditReasonEmailMissing
+		}
+		slog.WarnContext(ctx, AuditEventLogName,
+			"event", AuditEventLinkFailed,
+			"user_id", currentUser.ID,
+			"provider", providerName,
+			"reason", reason,
+		)
+		return nil, err
+	}
+
+	// 1. Check if this provider account is already linked in database (Anti-hijacking & Idempotency)
+	existingSocial, err := s.repo.FindSocialAccount(ctx, identity.Provider, identity.ProviderUserID)
+	if err == nil && existingSocial != nil {
+		if existingSocial.UserID != currentUser.ID {
+			slog.WarnContext(ctx, AuditEventLogName,
+				"event", AuditEventLinkFailed,
+				"user_id", currentUser.ID,
+				"provider", identity.Provider,
+				"reason", AuditReasonProviderLinked,
+			)
+			return nil, autherrors.ErrProviderAlreadyLinked
+		}
+
+		// Idempotent: Already linked to this user
+		slog.InfoContext(ctx, AuditEventLogName,
+			"event", AuditEventAccountLinked,
+			"user_id", currentUser.ID,
+			"provider", identity.Provider,
+			"provider_user_id", identity.ProviderUserID,
+			"status", AuditStatusIdempotent,
+		)
+		return &dto.LinkProviderData{
+			Provider: identity.Provider,
+			LinkedAt: existingSocial.CreatedAt.UTC().Format(time.RFC3339),
+		}, nil
+	}
+
+	if err != nil && !errors.Is(err, repository.ErrSocialAccountNotFound) {
+		return nil, err
+	}
+
+	// 2. Email conflict check: If user has an email, verify provider email matches
+	if currentUser.Email != nil && strings.TrimSpace(*currentUser.Email) != "" {
+		if NormalizeEmail(identity.Email) != NormalizeEmail(*currentUser.Email) {
+			slog.WarnContext(ctx, AuditEventLogName,
+				"event", AuditEventLinkFailed,
+				"user_id", currentUser.ID,
+				"provider", identity.Provider,
+				"reason", AuditReasonEmailConflict,
+			)
+			return nil, autherrors.ErrEmailConflict
+		}
+	} else {
+		// If user has no email, ensure provider email isn't already taken by another account
+		exists, err := s.repo.ExistsByEmail(ctx, NormalizeEmail(identity.Email))
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			slog.WarnContext(ctx, AuditEventLogName,
+				"event", AuditEventLinkFailed,
+				"user_id", currentUser.ID,
+				"provider", identity.Provider,
+				"reason", AuditReasonEmailConflict,
+			)
+			return nil, autherrors.ErrEmailConflict
+		}
+	}
+
+	// Link provider to user account
+	now := time.Now().UTC()
+	normalizedEmail := NormalizeEmail(identity.Email)
+	newSocial := &model.SocialAccount{
+		UserID:         currentUser.ID,
+		Provider:       identity.Provider,
+		ProviderUserID: identity.ProviderUserID,
+		ProviderEmail:  &normalizedEmail,
+		CreatedAt:      now,
+	}
+
+	if err := s.repo.CreateSocialAccount(ctx, newSocial); err != nil {
+		return nil, err
+	}
+
+	slog.InfoContext(ctx, AuditEventLogName,
+		"event", AuditEventAccountLinked,
+		"user_id", currentUser.ID,
+		"provider", identity.Provider,
+		"provider_user_id", identity.ProviderUserID,
+		"status", AuditStatusSuccess,
+	)
+
+	return &dto.LinkProviderData{
+		Provider: identity.Provider,
+		LinkedAt: now.Format(time.RFC3339),
 	}, nil
 }

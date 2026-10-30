@@ -26,6 +26,7 @@ import (
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/service"
 	"healthmata/internal/auth/strategy"
+	"healthmata/internal/auth/token"
 	pkgmiddleware "healthmata/pkg/middleware"
 	"healthmata/pkg/response"
 )
@@ -290,6 +291,13 @@ func newMockStrategies() strategy.Registry {
 				EmailVerified:  true,
 				FullName:       "Disabled User",
 			},
+			"already_linked_other": {
+				Provider:       "google",
+				ProviderUserID: "google-disabled-uid",
+				Email:          "test@example.com",
+				EmailVerified:  true,
+				FullName:       "Other User Linked",
+			},
 		},
 		errs: map[string]error{
 			"invalid":       autherrors.ErrInvalidProviderToken,
@@ -338,14 +346,22 @@ func setupTestRouter() *gin.Engine {
 	repo := newMockAuthRepo()
 	strategies := newMockStrategies()
 	svc := service.NewAuthService(repo, strategies, testJWTSecret, 15*time.Minute, 7*24*time.Hour)
-	auth.InitModuleWithService(r, svc)
+	authMW := middleware.RequireAuth(testJWTSecret, repo)
+	auth.InitModuleWithService(r, svc, authMW)
 	return r
 }
 
 func postJSON(r *gin.Engine, path string, payload any) *httptest.ResponseRecorder {
+	return postJSONWithAuth(r, path, "", payload)
+}
+
+func postJSONWithAuth(r *gin.Engine, path, bearerToken string, payload any) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(payload)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
@@ -930,6 +946,118 @@ func TestRestoreSessionContract(t *testing.T) {
 	_ = json.Unmarshal(recExpired.Body.Bytes(), &errResp)
 	if errResp.Error.Code != string(autherrors.SESSION_EXPIRED) {
 		t.Errorf("expected error code %s, got %s", autherrors.SESSION_EXPIRED, errResp.Error.Code)
+	}
+}
+
+// TestLinkProviderContract verifies HM-SCR-02-BE-04 provider linking:
+// 1. Authentication requirement (Bearer access token)
+// 2. Happy path linking for unlinked provider
+// 3. Idempotent re-linking
+// 4. Email conflict rejection (409 EMAIL_CONFLICT)
+// 5. Cross-account access rejection (409 PROVIDER_ALREADY_LINKED)
+// 6. Invalid provider token rejection (401 INVALID_PROVIDER_TOKEN)
+// 7. Unsupported provider rejection (400 AUTH_VALIDATION_ERROR)
+func TestLinkProviderContract(t *testing.T) {
+	router := setupTestRouter()
+
+	activeID := "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+	activeEmail := "test@example.com"
+	activeTok, err := token.IssueAccessToken(testJWTSecret, activeID, activeEmail, string(model.UserStatusActive), 15*time.Minute)
+	if err != nil {
+		t.Fatalf("failed to issue active access token: %v", err)
+	}
+
+	// 1. Missing Authorization header -> 401 AUTH_UNAUTHORIZED
+	recNoAuth := postJSON(router, linkProviderPath, dto.LinkProviderRequest{
+		Provider:      "google",
+		IdentityToken: "conflict",
+	})
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth header, got %d", recNoAuth.Code)
+	}
+	var errResp response.ErrorResponse
+	_ = json.Unmarshal(recNoAuth.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(autherrors.AUTH_UNAUTHORIZED) {
+		t.Errorf("expected AUTH_UNAUTHORIZED, got %s", errResp.Error.Code)
+	}
+
+	// 2. Happy Path: Link unlinked Google account matching user email -> 200 PROVIDER_LINKED_SUCCESS
+	recSuccess := postJSONWithAuth(router, linkProviderPath, activeTok, dto.LinkProviderRequest{
+		Provider:      "google",
+		IdentityToken: "conflict", // maps to ProviderUserID: "google-unlinked-uid-111", email: "test@example.com"
+	})
+	if recSuccess.Code != http.StatusOK {
+		t.Fatalf("expected 200 for successful link, got %d (body: %s)", recSuccess.Code, recSuccess.Body.String())
+	}
+	var successResp response.SuccessResponse
+	_ = json.Unmarshal(recSuccess.Body.Bytes(), &successResp)
+	if successResp.Message != dto.MessageProviderLinked {
+		t.Errorf("expected message %s, got %s", dto.MessageProviderLinked, successResp.Message)
+	}
+	linkData, ok := successResp.Data.(map[string]any)
+	if !ok || linkData["provider"] != "google" || linkData["linked_at"] == "" {
+		t.Errorf("unexpected link data: %v", successResp.Data)
+	}
+
+	// 3. Idempotent: Linking the same account again -> 200 PROVIDER_LINKED_SUCCESS
+	recIdempotent := postJSONWithAuth(router, linkProviderPath, activeTok, dto.LinkProviderRequest{
+		Provider:      "google",
+		IdentityToken: "conflict",
+	})
+	if recIdempotent.Code != http.StatusOK {
+		t.Fatalf("expected 200 for idempotent link, got %d", recIdempotent.Code)
+	}
+
+	// 4. Email Conflict: Provider returns different verified email -> 409 EMAIL_CONFLICT
+	recConflict := postJSONWithAuth(router, linkProviderPath, activeTok, dto.LinkProviderRequest{
+		Provider:      "google",
+		IdentityToken: "new_user", // maps to email: "brandnew.user@example.com" != "test@example.com"
+	})
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for email conflict, got %d", recConflict.Code)
+	}
+	_ = json.Unmarshal(recConflict.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(autherrors.EMAIL_CONFLICT) {
+		t.Errorf("expected EMAIL_CONFLICT, got %s", errResp.Error.Code)
+	}
+
+	// 5. Cross-Account Conflict: Provider account already linked to another user -> 409 PROVIDER_ALREADY_LINKED
+	recAlreadyLinked := postJSONWithAuth(router, linkProviderPath, activeTok, dto.LinkProviderRequest{
+		Provider:      "google",
+		IdentityToken: "already_linked_other", // maps to google-disabled-uid (linked to disabled user)
+	})
+	if recAlreadyLinked.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for already linked provider, got %d", recAlreadyLinked.Code)
+	}
+	_ = json.Unmarshal(recAlreadyLinked.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(autherrors.PROVIDER_ALREADY_LINKED) {
+		t.Errorf("expected PROVIDER_ALREADY_LINKED, got %s", errResp.Error.Code)
+	}
+
+	// 6. Invalid Provider Token -> 401 INVALID_PROVIDER_TOKEN
+	recInvalid := postJSONWithAuth(router, linkProviderPath, activeTok, dto.LinkProviderRequest{
+		Provider:      "google",
+		IdentityToken: "invalid",
+	})
+	if recInvalid.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid provider token, got %d", recInvalid.Code)
+	}
+	_ = json.Unmarshal(recInvalid.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(autherrors.INVALID_PROVIDER_TOKEN) {
+		t.Errorf("expected INVALID_PROVIDER_TOKEN, got %s", errResp.Error.Code)
+	}
+
+	// 7. Unsupported Provider -> 400 AUTH_VALIDATION_ERROR
+	recUnsupported := postJSONWithAuth(router, linkProviderPath, activeTok, dto.LinkProviderRequest{
+		Provider:      "unsupported_oauth",
+		IdentityToken: "any_token",
+	})
+	if recUnsupported.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported provider, got %d", recUnsupported.Code)
+	}
+	_ = json.Unmarshal(recUnsupported.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(autherrors.AUTH_VALIDATION_ERROR) {
+		t.Errorf("expected AUTH_VALIDATION_ERROR, got %s", errResp.Error.Code)
 	}
 }
 

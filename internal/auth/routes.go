@@ -28,13 +28,18 @@ const (
 )
 
 // RegisterRoutes mounts all authentication contract routes onto the provided Gin router with rate limiting.
-func RegisterRoutes(router gin.IRouter, authHandler *handler.AuthHandler) {
+func RegisterRoutes(router gin.IRouter, authHandler *handler.AuthHandler, authMW gin.HandlerFunc) {
 	rateLimiter := middleware.RateLimitMiddleware(DefaultRateLimitRequests, DefaultRateLimitWindow)
-	RegisterRoutesWithMiddleware(router, authHandler, rateLimiter)
+	RegisterRoutesWithMiddleware(router, authHandler, rateLimiter, authMW)
 }
 
 // RegisterRoutesWithMiddleware mounts auth routes with custom middleware (supports Dependency Inversion in tests).
-func RegisterRoutesWithMiddleware(router gin.IRouter, authHandler *handler.AuthHandler, rateLimiter gin.HandlerFunc) {
+func RegisterRoutesWithMiddleware(
+	router gin.IRouter,
+	authHandler *handler.AuthHandler,
+	rateLimiter gin.HandlerFunc,
+	authMW gin.HandlerFunc,
+) {
 	authGroup := router.Group(RouteGroupPrefix)
 	{
 		authGroup.GET(HealthRoutePath, authHandler.Health)
@@ -47,7 +52,11 @@ func RegisterRoutesWithMiddleware(router gin.IRouter, authHandler *handler.AuthH
 		}
 		authGroup.POST(SignInSocialRoutePath, authHandler.SignInSocial)
 		authGroup.POST(RestoreSessionRoutePath, authHandler.RestoreSession)
-		authGroup.POST(LinkProviderRoutePath, authHandler.LinkProvider)
+		if authMW != nil {
+			authGroup.POST(LinkProviderRoutePath, authMW, authHandler.LinkProvider)
+		} else {
+			authGroup.POST(LinkProviderRoutePath, authHandler.LinkProvider)
+		}
 	}
 }
 
@@ -56,10 +65,12 @@ func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) {
 	repo := repository.NewAuthRepository(db)
 	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, cfg.FacebookAppID, cfg.FacebookAppSecret, nil)
 	svc := service.NewAuthService(repo, strategies, cfg.JWTSecret, cfg.JWTAccessExpiry, cfg.JWTRefreshExpiry)
-	RegisterRoutes(router, handler.NewAuthHandler(svc))
+	rateLimiter := middleware.RateLimitMiddleware(DefaultRateLimitRequests, DefaultRateLimitWindow)
+	authMW := middleware.RequireAuth(cfg.JWTSecret, repo)
+	RegisterRoutesWithMiddleware(router, handler.NewAuthHandler(svc), rateLimiter, authMW)
 }
 
 // InitModuleWithService allows mounting routes with a custom AuthService (supports Dependency Inversion in tests).
-func InitModuleWithService(router gin.IRouter, svc service.AuthService) {
-	RegisterRoutes(router, handler.NewAuthHandler(svc))
+func InitModuleWithService(router gin.IRouter, svc service.AuthService, authMW gin.HandlerFunc) {
+	RegisterRoutesWithMiddleware(router, handler.NewAuthHandler(svc), nil, authMW)
 }

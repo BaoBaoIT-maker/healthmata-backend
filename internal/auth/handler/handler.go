@@ -3,12 +3,13 @@ package handler
 import (
 	"net/http"
 	"net/mail"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"healthmata/internal/auth/dto"
 	autherrors "healthmata/internal/auth/errors"
+	"healthmata/internal/auth/middleware"
+	"healthmata/internal/auth/model"
 	"healthmata/internal/auth/service"
 	"healthmata/pkg/response"
 )
@@ -181,9 +182,20 @@ func (h *AuthHandler) RestoreSession(c *gin.Context) {
 }
 
 // LinkProvider handles POST /auth/providers/link.
-// ponytail: Contract stub for HM-SCR-02-BE-01. Mock hooks simulate 200, 409 already linked, and 409 email conflict.
-// Upgrade path: HM-SCR-02-BE-04 will verify authenticated session and attach provider to social_accounts table.
+// Implements HM-SCR-02-BE-04: proof of existing account (RequireAuth) and proof of provider identity.
 func (h *AuthHandler) LinkProvider(c *gin.Context) {
+	// 1. Get authenticated user from Context (injected by RequireAuth — no extra DB query)
+	val, exists := c.Get(middleware.ContextKeyUser)
+	if !exists || val == nil {
+		response.Error(c, http.StatusUnauthorized, string(autherrors.AUTH_UNAUTHORIZED), autherrors.MsgFor(autherrors.AUTH_UNAUTHORIZED))
+		return
+	}
+	currentUser, ok := val.(*model.User)
+	if !ok || currentUser == nil {
+		response.Error(c, http.StatusUnauthorized, string(autherrors.AUTH_UNAUTHORIZED), autherrors.MsgFor(autherrors.AUTH_UNAUTHORIZED))
+		return
+	}
+
 	// ponytail: Idempotency-Key header is accepted but not persisted.
 	// Ceiling: duplicate submissions possible on mobile retry.
 	// Upgrade path: store key+response_hash in Redis/DB (scope: AUTH-08).
@@ -195,20 +207,12 @@ func (h *AuthHandler) LinkProvider(c *gin.Context) {
 		return
 	}
 
-	if req.IdentityToken == "already_linked" {
-		code := autherrors.PROVIDER_ALREADY_LINKED
-		response.Error(c, code.HTTPStatus(), string(code), "This social account is already linked to another HealMata user.")
-		return
-	}
-	if req.IdentityToken == "email_conflict" {
-		code := autherrors.EMAIL_CONFLICT
-		response.Error(c, code.HTTPStatus(), string(code), "The social provider email does not match the authenticated account email.")
+	data, err := h.service.LinkProvider(c.Request.Context(), currentUser, req)
+	if err != nil {
+		code := autherrors.CodeFor(err)
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgFor(code))
 		return
 	}
 
-	data := dto.LinkProviderData{
-		Provider: req.Provider,
-		LinkedAt: time.Now().UTC().Format(time.RFC3339),
-	}
 	response.Success(c, http.StatusOK, dto.MessageProviderLinked, data)
 }
