@@ -1,0 +1,76 @@
+package handler
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
+	"healthmata/internal/medication/dto"
+	mederrors "healthmata/internal/medication/errors"
+	"healthmata/internal/medication/service"
+	"healthmata/pkg/response"
+)
+
+const (
+	HeaderIdempotencyKey = "Idempotency-Key"
+	ParamProfileID       = "profileId"
+	ContextKeyUserID     = "userID"
+	MsgScheduleCreated   = "MEDICATION_SCHEDULE_CREATED"
+)
+
+// MedicationHandler manages HTTP requests for the medication module.
+type MedicationHandler struct {
+	svc service.MedicationService
+}
+
+// NewMedicationHandler constructs a MedicationHandler with the provided service.
+func NewMedicationHandler(svc service.MedicationService) *MedicationHandler {
+	return &MedicationHandler{svc: svc}
+}
+
+// CreateSchedule handles POST /v1/profiles/:profileId/medication-schedules
+func (h *MedicationHandler) CreateSchedule(c *gin.Context) {
+	actorAccountID := c.GetString(ContextKeyUserID)
+	if actorAccountID == "" {
+		response.Error(
+			c,
+			http.StatusUnauthorized,
+			string(mederrors.AUTH_REQUIRED),
+			mederrors.MsgFor(mederrors.AUTH_REQUIRED),
+		)
+		return
+	}
+
+	profileID := c.Param(ParamProfileID)
+	if profileID == "" {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			mederrors.MsgFor(mederrors.VALIDATION_FAILED),
+		)
+		return
+	}
+
+	var req dto.CreateScheduleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			err.Error(),
+		)
+		return
+	}
+
+	idempotencyKey := c.GetHeader(HeaderIdempotencyKey)
+
+	result, err := h.svc.CreateSchedule(c.Request.Context(), actorAccountID, profileID, idempotencyKey, req)
+	if err != nil {
+		code, status := mederrors.FromError(err)
+		response.Error(c, status, string(code), err.Error())
+		return
+	}
+
+	response.Success(c, http.StatusCreated, MsgScheduleCreated, result)
+}

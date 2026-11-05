@@ -1,0 +1,334 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"healthmata/internal/medication/dto"
+	mederrors "healthmata/internal/medication/errors"
+	"healthmata/internal/medication/model"
+	"healthmata/internal/medication/repository"
+)
+
+const (
+	MaxPreGenerationDays = 30
+	TimeFormatHM         = "15:04"
+	DateFormatYMD        = "2006-01-02"
+	OccurrenceIDPrefix   = "occ_"
+	OccurrenceHashLength = 24
+)
+
+// MedicationService defines the business logic contract for the medication module.
+type MedicationService interface {
+	CreateSchedule(
+		ctx context.Context,
+		actorAccountID string,
+		profileID string,
+		idempotencyKey string,
+		req dto.CreateScheduleRequest,
+	) (*dto.CreateScheduleResponse, error)
+}
+
+type medicationService struct {
+	repo repository.MedicationRepository
+}
+
+// NewMedicationService constructs an instance of MedicationService.
+func NewMedicationService(repo repository.MedicationRepository) MedicationService {
+	return &medicationService{repo: repo}
+}
+
+func (s *medicationService) CreateSchedule(
+	ctx context.Context,
+	actorAccountID string,
+	profileID string,
+	idempotencyKey string,
+	req dto.CreateScheduleRequest,
+) (*dto.CreateScheduleResponse, error) {
+	if actorAccountID == "" {
+		return nil, mederrors.ErrAuthRequired
+	}
+	if strings.TrimSpace(profileID) == "" {
+		return nil, mederrors.ErrValidationFailed
+	}
+
+	// 1. Verify access to target profile
+	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	if profile.OwnerAccountID != actorAccountID {
+		return nil, mederrors.ErrAccessDenied
+	}
+
+	// 2. Resolve timezone: payload timezone > profile timezone > default
+	tzName := strings.TrimSpace(req.Timezone)
+	if tzName == "" {
+		tzName = strings.TrimSpace(profile.Timezone)
+	}
+	if tzName == "" {
+		tzName = model.DefaultTimezone
+	}
+
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid timezone '%s'", mederrors.ErrValidationFailed, tzName)
+	}
+
+	// 3. Validate request fields
+	if strings.TrimSpace(req.MedicationName) == "" {
+		return nil, fmt.Errorf("%w: medication_name is required", mederrors.ErrValidationFailed)
+	}
+
+	recType := strings.ToUpper(strings.TrimSpace(req.Recurrence.Type))
+	if recType != model.RecurrenceDaily && recType != model.RecurrenceWeekdays && recType != model.RecurrenceOneTime {
+		return nil, fmt.Errorf("%w: recurrence type must be DAILY, WEEKDAYS, or ONE_TIME", mederrors.ErrValidationFailed)
+	}
+
+	if len(req.Recurrence.LocalTimes) == 0 {
+		return nil, fmt.Errorf("%w: at least one local_time is required", mederrors.ErrValidationFailed)
+	}
+
+	// Deduplicate and validate local_times
+	timeSet := make(map[string]struct{})
+	var validTimes []string
+	for _, tStr := range req.Recurrence.LocalTimes {
+		trimmed := strings.TrimSpace(tStr)
+		if _, parseErr := time.Parse(TimeFormatHM, trimmed); parseErr != nil {
+			return nil, fmt.Errorf("%w: invalid local_time format '%s' (expected HH:mm)", mederrors.ErrValidationFailed, trimmed)
+		}
+		if _, exists := timeSet[trimmed]; !exists {
+			timeSet[trimmed] = struct{}{}
+			validTimes = append(validTimes, trimmed)
+		}
+	}
+	sort.Strings(validTimes)
+	req.Recurrence.LocalTimes = validTimes
+
+	// Validate start_date
+	startDate, err := time.ParseInLocation(DateFormatYMD, strings.TrimSpace(req.Recurrence.StartDate), loc)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid start_date format '%s' (expected YYYY-MM-DD)", mederrors.ErrValidationFailed, req.Recurrence.StartDate)
+	}
+
+	// Validate end_date if provided
+	var endDate *time.Time
+	if req.Recurrence.EndDate != nil && strings.TrimSpace(*req.Recurrence.EndDate) != "" {
+		parsedEnd, parseErr := time.ParseInLocation(DateFormatYMD, strings.TrimSpace(*req.Recurrence.EndDate), loc)
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w: invalid end_date format '%s' (expected YYYY-MM-DD)", mederrors.ErrValidationFailed, *req.Recurrence.EndDate)
+		}
+		if parsedEnd.Before(startDate) {
+			return nil, fmt.Errorf("%w: end_date cannot be before start_date", mederrors.ErrValidationFailed)
+		}
+		endDate = &parsedEnd
+	}
+
+	// 4. Idempotency Check & Fingerprinting
+	canonicalBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to canonicalize request: %v", mederrors.ErrInternalError, err)
+	}
+	hash := sha256.Sum256(canonicalBytes)
+	payloadHash := hex.EncodeToString(hash[:])
+
+	opID := strings.TrimSpace(idempotencyKey)
+	if opID != "" {
+		existingOp, getErr := s.repo.GetOperation(ctx, actorAccountID, opID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if existingOp != nil {
+			if existingOp.PayloadHash == payloadHash {
+				var cachedResp dto.CreateScheduleResponse
+				if unmarshalErr := json.Unmarshal(existingOp.ResponsePayload, &cachedResp); unmarshalErr == nil {
+					return &cachedResp, nil
+				}
+			}
+			return nil, mederrors.ErrOperationKeyReused
+		}
+	} else {
+		generatedID, uuidErr := newUUID()
+		if uuidErr != nil {
+			return nil, fmt.Errorf("%w: failed to generate operation id: %v", mederrors.ErrInternalError, uuidErr)
+		}
+		opID = generatedID
+	}
+
+	// 5. Generate Entities
+	scheduleID, err := newUUID()
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to generate schedule id: %v", mederrors.ErrInternalError, err)
+	}
+	revisionID, err := newUUID()
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to generate revision id: %v", mederrors.ErrInternalError, err)
+	}
+
+	nowUTC := time.Now().UTC().Truncate(time.Second)
+	effectiveAt := nowUTC
+
+	recRuleBytes, err := json.Marshal(req.Recurrence)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to encode recurrence rule: %v", mederrors.ErrInternalError, err)
+	}
+
+	// 6. Pre-generate Dose Occurrences (up to 30 days)
+	occurrences := s.generateOccurrences(scheduleID, profileID, recType, validTimes, startDate, endDate, loc, tzName, nowUTC)
+
+	// 7. Persist Schedule, Revision, Occurrences, and Operation record atomically
+	schedule := &model.MedicationSchedule{
+		ID:             scheduleID,
+		ProfileID:      profileID,
+		CurrentVersion: model.InitialVersion,
+		Status:         model.ScheduleStatusActive,
+		CreatedAt:      nowUTC,
+		UpdatedAt:      nowUTC,
+	}
+
+	revision := &model.ScheduleRevision{
+		ID:             revisionID,
+		ScheduleID:     scheduleID,
+		Version:        model.InitialVersion,
+		EffectiveAt:    effectiveAt,
+		MedicationName: strings.TrimSpace(req.MedicationName),
+		Instructions:   strings.TrimSpace(req.Instructions),
+		RecurrenceType: recType,
+		RecurrenceRule: recRuleBytes,
+		Timezone:       tzName,
+		ActorAccountID: actorAccountID,
+		CreatedAt:      nowUTC,
+	}
+
+	resp := &dto.CreateScheduleResponse{
+		OperationID:      opID,
+		OperationStatus:  model.OperationStatusSucceeded,
+		ProfileID:        profileID,
+		ScheduleID:       scheduleID,
+		Version:          model.InitialVersion,
+		Status:           model.ScheduleStatusActive,
+		EffectiveAt:      effectiveAt.Format(time.RFC3339),
+		OccurrencesCount: len(occurrences),
+	}
+
+	respBytes, err := json.Marshal(resp)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to serialize response: %v", mederrors.ErrInternalError, err)
+	}
+
+	op := &model.Operation{
+		ID:              opID,
+		ActorAccountID:  actorAccountID,
+		ResourceScope:   model.ResourceScopeMedicationSchedule,
+		CommandType:     model.CommandCreateSchedule,
+		PayloadHash:     payloadHash,
+		Status:          model.OperationStatusSucceeded,
+		ResponsePayload: respBytes,
+		CreatedAt:       nowUTC,
+	}
+
+	if err := s.repo.CreateScheduleTx(ctx, op, schedule, revision, occurrences); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// generateOccurrences builds stable dose occurrences across the pre-generation window.
+// ponytail: 30-day pre-generation window; ceiling: schedules running beyond 30 days require scheduled background replenishment (Flow 08/worker) or lazy on-demand generation in Flow 03.
+func (s *medicationService) generateOccurrences(
+	scheduleID string,
+	profileID string,
+	recType string,
+	times []string,
+	startDate time.Time,
+	endDate *time.Time,
+	loc *time.Location,
+	tzName string,
+	createdAt time.Time,
+) []model.DoseOccurrence {
+	var occurrences []model.DoseOccurrence
+
+	// Limit window to 30 days max
+	maxDate := startDate.AddDate(0, 0, MaxPreGenerationDays-1)
+	effectiveEnd := maxDate
+	if endDate != nil && endDate.Before(maxDate) {
+		effectiveEnd = *endDate
+	}
+
+	current := startDate
+	for !current.After(effectiveEnd) {
+		weekday := current.Weekday() // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
+
+		matches := false
+		switch recType {
+		case model.RecurrenceOneTime:
+			matches = current.Equal(startDate)
+		case model.RecurrenceWeekdays:
+			matches = weekday >= time.Monday && weekday <= time.Friday
+		case model.RecurrenceDaily:
+			matches = true
+		}
+
+		if matches {
+			for _, tStr := range times {
+				var hour, min int
+				fmt.Sscanf(tStr, "%d:%d", &hour, &min)
+
+				localScheduled := time.Date(
+					current.Year(),
+					current.Month(),
+					current.Day(),
+					hour,
+					min,
+					0,
+					0,
+					loc,
+				)
+				scheduledAtUTC := localScheduled.UTC()
+
+				// Deterministic stable occurrence ID: hex_sha256(scheduleID + "_" + scheduled_at_rfc3339)[:24]
+				hashInput := fmt.Sprintf("%s_%s", scheduleID, scheduledAtUTC.Format(time.RFC3339))
+				sum := sha256.Sum256([]byte(hashInput))
+				occID := fmt.Sprintf("%s%s", OccurrenceIDPrefix, hex.EncodeToString(sum[:])[:OccurrenceHashLength])
+
+				occurrences = append(occurrences, model.DoseOccurrence{
+					ID:              occID,
+					ScheduleID:      scheduleID,
+					ScheduleVersion: model.InitialVersion,
+					ProfileID:       profileID,
+					ScheduledAt:     scheduledAtUTC,
+					Timezone:        tzName,
+					Status:          model.OccurrenceStatusPending,
+					Version:         model.InitialVersion,
+					CreatedAt:       createdAt,
+				})
+			}
+		}
+
+		if recType == model.RecurrenceOneTime {
+			break
+		}
+		current = current.AddDate(0, 0, 1)
+	}
+
+	return occurrences
+}
+
+// newUUID generates an RFC 4122 Version 4 UUID using standard crypto/rand.
+func newUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}

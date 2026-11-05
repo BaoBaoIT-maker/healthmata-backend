@@ -1,0 +1,98 @@
+package model
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Domain Constants
+const (
+	// Recurrence types
+	RecurrenceDaily    = "DAILY"
+	RecurrenceWeekdays = "WEEKDAYS"
+	RecurrenceOneTime  = "ONE_TIME"
+
+	// Schedule status
+	ScheduleStatusActive  = "ACTIVE"
+	ScheduleStatusStopped = "STOPPED"
+
+	// Dose occurrence status
+	OccurrenceStatusPending = "PENDING"
+	OccurrenceStatusTaken   = "TAKEN"
+	OccurrenceStatusSkipped = "SKIPPED"
+
+	// Operation status
+	OperationStatusProcessing = "PROCESSING"
+	OperationStatusSucceeded  = "SUCCEEDED"
+	OperationStatusRejected   = "REJECTED"
+
+	// Operation command types and scopes
+	CommandCreateSchedule          = "CREATE_SCHEDULE"
+	ResourceScopeMedicationSchedule = "medication_schedule"
+
+	// Default timezone if profile or payload is empty
+	DefaultTimezone = "Asia/Ho_Chi_Minh"
+
+	// Initial version for new entities
+	InitialVersion = 1
+)
+
+// Profile represents a patient or subject profile in HealMata.
+type Profile struct {
+	ID             string    `json:"id"`
+	OwnerAccountID string    `json:"owner_account_id"`
+	DisplayName    string    `json:"display_name"`
+	Timezone       string    `json:"timezone"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// MedicationSchedule represents the active or stopped schedule entity.
+type MedicationSchedule struct {
+	ID             string    `json:"id"`
+	ProfileID      string    `json:"profile_id"`
+	CurrentVersion int       `json:"current_version"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// ScheduleRevision represents an immutable version snapshot of a schedule.
+type ScheduleRevision struct {
+	ID             string          `json:"id"`
+	ScheduleID     string          `json:"schedule_id"`
+	Version        int             `json:"version"`
+	EffectiveAt    time.Time       `json:"effective_at"`
+	MedicationName string          `json:"medication_name"`
+	Instructions   string          `json:"instructions"`
+	RecurrenceType string          `json:"recurrence_type"`
+	RecurrenceRule json.RawMessage `json:"recurrence_rule"`
+	Timezone       string          `json:"timezone"`
+	ActorAccountID string          `json:"actor_account_id"`
+	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// DoseOccurrence represents a planned dose event derived from a schedule revision.
+type DoseOccurrence struct {
+	ID              string    `json:"id"`
+	ScheduleID      string    `json:"schedule_id"`
+	ScheduleVersion int       `json:"schedule_version"`
+	ProfileID       string    `json:"profile_id"`
+	ScheduledAt     time.Time `json:"scheduled_at"`
+	Timezone        string    `json:"timezone"`
+	Status          string    `json:"status"`
+	Version         int       `json:"version"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// Operation represents an idempotent mutation tracking record.
+type Operation struct {
+	ID              string          `json:"id"`
+	ActorAccountID  string          `json:"actor_account_id"`
+	ResourceScope   string          `json:"resource_scope"`
+	CommandType     string          `json:"command_type"`
+	PayloadHash     string          `json:"payload_hash"`
+	Status          string          `json:"status"`
+	ResponsePayload json.RawMessage `json:"response_payload"`
+	CreatedAt       time.Time       `json:"created_at"`
+}

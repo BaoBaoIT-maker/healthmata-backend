@@ -36,6 +36,12 @@ var expectedFiles = []string{
 	"000004_create_otp_requests_table.down.sql",
 	"000005_create_user_sessions_table.up.sql",
 	"000005_create_user_sessions_table.down.sql",
+	"000006_create_profiles_table.up.sql",
+	"000006_create_profiles_table.down.sql",
+	"000007_create_medication_schedules_table.up.sql",
+	"000007_create_medication_schedules_table.down.sql",
+	"000008_create_operations_table.up.sql",
+	"000008_create_operations_table.down.sql",
 }
 
 var expectedTables = []string{
@@ -44,6 +50,11 @@ var expectedTables = []string{
 	"refresh_tokens",
 	"otp_requests",
 	"user_sessions",
+	"profiles",
+	"medication_schedules",
+	"schedule_revisions",
+	"dose_occurrences",
+	"operations",
 }
 
 var expectedIndexes = []string{
@@ -55,6 +66,13 @@ var expectedIndexes = []string{
 	"idx_refresh_tokens_user_id",
 	"idx_refresh_tokens_token_hash",
 	"idx_otp_requests_identifier",
+	"idx_profiles_owner_account_id",
+	"idx_medication_schedules_profile_id",
+	"idx_schedule_revisions_schedule_id",
+	"uq_schedule_revisions_version",
+	"idx_dose_occurrences_profile_time",
+	"idx_dose_occurrences_schedule_id",
+	"idx_operations_actor_id",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.
