@@ -28,3 +28,32 @@ type CreateScheduleResponse struct {
 	EffectiveAt       string `json:"effective_at"` // RFC3339 formatted UTC timestamp
 	OccurrencesCount  int    `json:"occurrences_count,omitempty"`
 }
+
+// EffectivePeriod represents the effective start and optional end dates of the medication schedule.
+type EffectivePeriod struct {
+	StartDate string  `json:"start_date"`
+	EndDate   *string `json:"end_date,omitempty"`
+}
+
+// ReminderStatus represents the notification/reminder configuration status for the schedule when reminders apply.
+type ReminderStatus struct {
+	Enabled   bool   `json:"enabled"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// ScheduleDetailResponse represents the response payload for GET /v1/profiles/{profileId}/medication-schedules/{scheduleId}.
+type ScheduleDetailResponse struct {
+	ScheduleID      string          `json:"schedule_id"`
+	ProfileID       string          `json:"profile_id"`
+	Status          string          `json:"status"` // "ACTIVE", "STOPPED"
+	Version         int             `json:"version"`
+	MedicationName  string          `json:"medication_name"`
+	Instructions    string          `json:"instructions"`
+	Recurrence      RecurrenceRule  `json:"recurrence"`
+	EffectivePeriod EffectivePeriod `json:"effective_period"`
+	Timezone        string          `json:"timezone"`
+	EffectiveAt     string          `json:"effective_at"`
+	ReminderStatus  *ReminderStatus `json:"reminder_status,omitempty"`
+	CreatedAt       string          `json:"created_at"`
+	UpdatedAt       string          `json:"updated_at"`
+}

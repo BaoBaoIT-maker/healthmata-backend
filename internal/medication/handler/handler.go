@@ -14,8 +14,10 @@ import (
 const (
 	HeaderIdempotencyKey = "Idempotency-Key"
 	ParamProfileID       = "profileId"
+	ParamScheduleID      = "scheduleId"
 	ContextKeyUserID     = "userID"
 	MsgScheduleCreated   = "MEDICATION_SCHEDULE_CREATED"
+	MsgScheduleFound     = "MEDICATION_SCHEDULE_FOUND"
 )
 
 // MedicationHandler manages HTTP requests for the medication module.
@@ -68,9 +70,62 @@ func (h *MedicationHandler) CreateSchedule(c *gin.Context) {
 	result, err := h.svc.CreateSchedule(c.Request.Context(), actorAccountID, profileID, idempotencyKey, req)
 	if err != nil {
 		code, status := mederrors.FromError(err)
-		response.Error(c, status, string(code), err.Error())
+		msg := err.Error()
+		if code == mederrors.INTERNAL_ERROR {
+			msg = mederrors.MsgFor(mederrors.INTERNAL_ERROR)
+		}
+		response.Error(c, status, string(code), msg)
 		return
 	}
 
 	response.Success(c, http.StatusCreated, MsgScheduleCreated, result)
+}
+
+// GetSchedule handles GET /v1/profiles/:profileId/medication-schedules/:scheduleId
+func (h *MedicationHandler) GetSchedule(c *gin.Context) {
+	actorAccountID := c.GetString(ContextKeyUserID)
+	if actorAccountID == "" {
+		response.Error(
+			c,
+			http.StatusUnauthorized,
+			string(mederrors.AUTH_REQUIRED),
+			mederrors.MsgFor(mederrors.AUTH_REQUIRED),
+		)
+		return
+	}
+
+	profileID := c.Param(ParamProfileID)
+	if profileID == "" {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			mederrors.MsgFor(mederrors.VALIDATION_FAILED),
+		)
+		return
+	}
+
+	scheduleID := c.Param(ParamScheduleID)
+	if scheduleID == "" {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			mederrors.MsgFor(mederrors.VALIDATION_FAILED),
+		)
+		return
+	}
+
+	detail, err := h.svc.GetScheduleDetail(c.Request.Context(), actorAccountID, profileID, scheduleID)
+	if err != nil {
+		code, status := mederrors.FromError(err)
+		msg := err.Error()
+		if code == mederrors.INTERNAL_ERROR {
+			msg = mederrors.MsgFor(mederrors.INTERNAL_ERROR)
+		}
+		response.Error(c, status, string(code), msg)
+		return
+	}
+
+	response.Success(c, http.StatusOK, MsgScheduleFound, detail)
 }

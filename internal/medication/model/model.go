@@ -35,6 +35,9 @@ const (
 
 	// Initial version for new entities
 	InitialVersion = 1
+
+	// Canonical length of RFC 4122 UUID string
+	UUIDLength = 36
 )
 
 // Profile represents a patient or subject profile in HealMata.
@@ -95,4 +98,22 @@ type Operation struct {
 	Status          string          `json:"status"`
 	ResponsePayload json.RawMessage `json:"response_payload"`
 	CreatedAt       time.Time       `json:"created_at"`
+}
+
+// IsValidUUID validates whether a string matches the canonical 8-4-4-4-12 UUID format.
+func IsValidUUID(u string) bool {
+	if len(u) != UUIDLength {
+		return false
+	}
+	for i := 0; i < len(u); i++ {
+		c := u[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+		} else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }

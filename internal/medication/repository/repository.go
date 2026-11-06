@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
+	"healthmata/internal/medication/dto"
 	mederrors "healthmata/internal/medication/errors"
 	"healthmata/internal/medication/model"
 )
@@ -22,6 +25,8 @@ type MedicationRepository interface {
 		rev *model.ScheduleRevision,
 		occurrences []model.DoseOccurrence,
 	) error
+	FindScheduleDetail(ctx context.Context, profileID, scheduleID string) (*dto.ScheduleDetailResponse, error)
+	UpdateScheduleStatus(ctx context.Context, scheduleID, status string) error
 }
 
 type pgMedicationRepository struct {
@@ -34,6 +39,9 @@ func NewMedicationRepository(db *sql.DB) MedicationRepository {
 }
 
 func (r *pgMedicationRepository) FindProfileByID(ctx context.Context, profileID string) (*model.Profile, error) {
+	if !model.IsValidUUID(profileID) {
+		return nil, mederrors.ErrProfileNotFound
+	}
 	query := `
 		SELECT id, owner_account_id, display_name, timezone, created_at, updated_at
 		FROM profiles
@@ -211,5 +219,101 @@ func (r *pgMedicationRepository) CreateScheduleTx(
 		return fmt.Errorf("commit transaction failed: %w", err)
 	}
 
+	return nil
+}
+
+func (r *pgMedicationRepository) FindScheduleDetail(ctx context.Context, profileID, scheduleID string) (*dto.ScheduleDetailResponse, error) {
+	if !model.IsValidUUID(profileID) || !model.IsValidUUID(scheduleID) {
+		return nil, mederrors.ErrScheduleNotFound
+	}
+	query := `
+		SELECT 
+			s.id,
+			s.profile_id,
+			s.status,
+			s.current_version,
+			s.created_at,
+			s.updated_at,
+			r.medication_name,
+			r.instructions,
+			r.recurrence_rule,
+			r.timezone,
+			r.effective_at
+		FROM medication_schedules s
+		INNER JOIN schedule_revisions r 
+			ON r.schedule_id = s.id AND r.version = s.current_version
+		WHERE s.id = $1 AND s.profile_id = $2
+	`
+	var (
+		sID, pID, status, medName, instructions, tz string
+		version                                     int
+		createdAt, updatedAt, effectiveAt           time.Time
+		recRuleBytes                                []byte
+	)
+
+	err := r.db.QueryRowContext(ctx, query, scheduleID, profileID).Scan(
+		&sID,
+		&pID,
+		&status,
+		&version,
+		&createdAt,
+		&updatedAt,
+		&medName,
+		&instructions,
+		&recRuleBytes,
+		&tz,
+		&effectiveAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, mederrors.ErrScheduleNotFound
+		}
+		return nil, fmt.Errorf("find schedule detail failed: %w", err)
+	}
+
+	var recRule dto.RecurrenceRule
+	if err := json.Unmarshal(recRuleBytes, &recRule); err != nil {
+		return nil, fmt.Errorf("unmarshal recurrence rule failed: %w", err)
+	}
+
+	return &dto.ScheduleDetailResponse{
+		ScheduleID:     sID,
+		ProfileID:      pID,
+		Status:         status,
+		Version:        version,
+		MedicationName: medName,
+		Instructions:   instructions,
+		Recurrence:     recRule,
+		EffectivePeriod: dto.EffectivePeriod{
+			StartDate: recRule.StartDate,
+			EndDate:   recRule.EndDate,
+		},
+		Timezone:       tz,
+		EffectiveAt:    effectiveAt.UTC().Format(time.RFC3339),
+		CreatedAt:      createdAt.UTC().Format(time.RFC3339),
+		UpdatedAt:      updatedAt.UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (r *pgMedicationRepository) UpdateScheduleStatus(ctx context.Context, scheduleID, status string) error {
+	if !model.IsValidUUID(scheduleID) {
+		return mederrors.ErrScheduleNotFound
+	}
+	query := `
+		UPDATE medication_schedules
+		SET status = $1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $2
+	`
+	res, err := r.db.ExecContext(ctx, query, status, scheduleID)
+	if err != nil {
+		return fmt.Errorf("update schedule status failed: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return mederrors.ErrScheduleNotFound
+	}
 	return nil
 }

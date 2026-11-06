@@ -34,6 +34,12 @@ type MedicationService interface {
 		idempotencyKey string,
 		req dto.CreateScheduleRequest,
 	) (*dto.CreateScheduleResponse, error)
+	GetScheduleDetail(
+		ctx context.Context,
+		actorAccountID string,
+		profileID string,
+		scheduleID string,
+	) (*dto.ScheduleDetailResponse, error)
 }
 
 type medicationService struct {
@@ -241,6 +247,37 @@ func (s *medicationService) CreateSchedule(
 	return resp, nil
 }
 
+func (s *medicationService) GetScheduleDetail(
+	ctx context.Context,
+	actorAccountID string,
+	profileID string,
+	scheduleID string,
+) (*dto.ScheduleDetailResponse, error) {
+	if actorAccountID == "" {
+		return nil, mederrors.ErrAuthRequired
+	}
+	if strings.TrimSpace(profileID) == "" || strings.TrimSpace(scheduleID) == "" {
+		return nil, mederrors.ErrValidationFailed
+	}
+
+	// 1. Verify caller has access to the target profile
+	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	if profile.OwnerAccountID != actorAccountID {
+		return nil, mederrors.ErrAccessDenied
+	}
+
+	// 2. Retrieve schedule detail scoped to profileID (enforces cross-profile data leakage protection)
+	detail, err := s.repo.FindScheduleDetail(ctx, profileID, scheduleID)
+	if err != nil {
+		return nil, err
+	}
+
+	return detail, nil
+}
+
 // generateOccurrences builds stable dose occurrences across the pre-generation window.
 // ponytail: 30-day pre-generation window; ceiling: schedules running beyond 30 days require scheduled background replenishment (Flow 08/worker) or lazy on-demand generation in Flow 03.
 func (s *medicationService) generateOccurrences(
@@ -279,15 +316,14 @@ func (s *medicationService) generateOccurrences(
 
 		if matches {
 			for _, tStr := range times {
-				var hour, min int
-				fmt.Sscanf(tStr, "%d:%d", &hour, &min)
+				parsedTime, _ := time.Parse(TimeFormatHM, tStr)
 
 				localScheduled := time.Date(
 					current.Year(),
 					current.Month(),
 					current.Day(),
-					hour,
-					min,
+					parsedTime.Hour(),
+					parsedTime.Minute(),
 					0,
 					0,
 					loc,

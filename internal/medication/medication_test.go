@@ -92,6 +92,61 @@ func (m *mockMedicationRepository) CreateScheduleTx(
 	return nil
 }
 
+func (m *mockMedicationRepository) FindScheduleDetail(ctx context.Context, profileID, scheduleID string) (*dto.ScheduleDetailResponse, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	sched, ok := m.schedules[scheduleID]
+	if !ok || sched.ProfileID != profileID {
+		return nil, mederrors.ErrScheduleNotFound
+	}
+
+	var currentRev *model.ScheduleRevision
+	for _, rev := range m.revisions {
+		if rev.ScheduleID == scheduleID && rev.Version == sched.CurrentVersion {
+			currentRev = rev
+			break
+		}
+	}
+	if currentRev == nil {
+		return nil, mederrors.ErrScheduleNotFound
+	}
+
+	var recRule dto.RecurrenceRule
+	_ = json.Unmarshal(currentRev.RecurrenceRule, &recRule)
+
+	return &dto.ScheduleDetailResponse{
+		ScheduleID:     sched.ID,
+		ProfileID:      sched.ProfileID,
+		Status:         sched.Status,
+		Version:        sched.CurrentVersion,
+		MedicationName: currentRev.MedicationName,
+		Instructions:   currentRev.Instructions,
+		Recurrence:     recRule,
+		EffectivePeriod: dto.EffectivePeriod{
+			StartDate: recRule.StartDate,
+			EndDate:   recRule.EndDate,
+		},
+		Timezone:       currentRev.Timezone,
+		EffectiveAt:    currentRev.EffectiveAt.UTC().Format(time.RFC3339),
+		CreatedAt:      sched.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:      sched.UpdatedAt.UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (m *mockMedicationRepository) UpdateScheduleStatus(ctx context.Context, scheduleID, status string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sched, ok := m.schedules[scheduleID]
+	if !ok {
+		return mederrors.ErrScheduleNotFound
+	}
+	sched.Status = status
+	sched.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 func setupTestServer(repo repository.MedicationRepository) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -103,7 +158,7 @@ func setupTestServer(repo repository.MedicationRepository) *gin.Engine {
 	authMW := func(c *gin.Context) {
 		userID := c.GetHeader("X-Test-User-ID")
 		if userID != "" {
-			c.Set("userID", userID)
+			c.Set(handler.ContextKeyUserID, userID)
 		}
 		c.Next()
 	}
@@ -644,5 +699,299 @@ func TestCreateSchedule_DeterministicStableOccurrenceID(t *testing.T) {
 
 	if occ.ID != expectedID {
 		t.Errorf("expected deterministic ID %s, got %s", expectedID, occ.ID)
+	}
+}
+
+// 9. Get Schedule Details: Happy Path for ACTIVE schedule
+func TestGetScheduleDetail_HappyPath_Active(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-get-001"
+	userID := "usr-get-001"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, err := svc.CreateSchedule(context.Background(), userID, profileID, "key-get-01", dto.CreateScheduleRequest{
+		MedicationName: "Amlodipine 5mg",
+		Instructions:   "1 vien buoi sang",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+		Timezone: "Asia/Ho_Chi_Minh",
+	})
+	if err != nil {
+		t.Fatalf("failed to create schedule: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), nil)
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var res struct {
+		Success bool                       `json:"success"`
+		Message string                     `json:"message"`
+		Data    dto.ScheduleDetailResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+
+	if !res.Success {
+		t.Errorf("expected success: true")
+	}
+	if res.Message != "MEDICATION_SCHEDULE_FOUND" {
+		t.Errorf("expected message MEDICATION_SCHEDULE_FOUND, got %s", res.Message)
+	}
+	if res.Data.ScheduleID != created.ScheduleID {
+		t.Errorf("expected schedule_id %s, got %s", created.ScheduleID, res.Data.ScheduleID)
+	}
+	if res.Data.Status != model.ScheduleStatusActive {
+		t.Errorf("expected status ACTIVE, got %s", res.Data.Status)
+	}
+	if res.Data.Version != 1 {
+		t.Errorf("expected version 1, got %d", res.Data.Version)
+	}
+	if res.Data.MedicationName != "Amlodipine 5mg" {
+		t.Errorf("expected medication_name Amlodipine 5mg, got %s", res.Data.MedicationName)
+	}
+	if res.Data.EffectivePeriod.StartDate != "2026-11-10" {
+		t.Errorf("expected effective_period.start_date 2026-11-10, got %s", res.Data.EffectivePeriod.StartDate)
+	}
+}
+
+// 10. Get Schedule Details: Returns STOPPED status when schedule was stopped
+func TestGetScheduleDetail_StoppedSchedule(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-get-002"
+	userID := "usr-get-002"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, err := svc.CreateSchedule(context.Background(), userID, profileID, "key-get-02", dto.CreateScheduleRequest{
+		MedicationName: "Metformin 500mg",
+		Instructions:   "1 vien sau an",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"12:00"},
+			StartDate:  "2026-11-10",
+		},
+		Timezone: "Asia/Ho_Chi_Minh",
+	})
+	if err != nil {
+		t.Fatalf("failed to create schedule: %v", err)
+	}
+
+	// Stop schedule in repository
+	if err := repo.UpdateScheduleStatus(context.Background(), created.ScheduleID, model.ScheduleStatusStopped); err != nil {
+		t.Fatalf("failed to update status: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), nil)
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var res struct {
+		Data dto.ScheduleDetailResponse `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+
+	if res.Data.Status != model.ScheduleStatusStopped {
+		t.Errorf("expected status STOPPED, got %s", res.Data.Status)
+	}
+}
+
+// 11. Get Schedule Details: Cross-Account Access Denied (403 Forbidden)
+func TestGetScheduleDetail_AccessDenied(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-owner-profile"
+	ownerID := "usr-owner"
+	attackerID := "usr-intruder"
+
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: ownerID,
+		DisplayName:    "Owner",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), ownerID, profileID, "key-get-03", dto.CreateScheduleRequest{
+		MedicationName: "Secret Drug",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "ONE_TIME",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	// Intruder attempts to read owner's schedule
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), nil)
+	req.Header.Set("X-Test-User-ID", attackerID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected status 403 Forbidden, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var errResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(mederrors.ACCESS_DENIED) {
+		t.Errorf("expected error code ACCESS_DENIED, got %s", errResp.Error.Code)
+	}
+}
+
+// 12. Get Schedule Details: Non-existent schedule returns 404
+func TestGetScheduleDetail_NotFound(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-get-004"
+	userID := "usr-get-004"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Owner",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules/non-existent-id", profileID), nil)
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected status 404 Not Found, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var errResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(mederrors.RESOURCE_NOT_FOUND) {
+		t.Errorf("expected error code RESOURCE_NOT_FOUND, got %s", errResp.Error.Code)
+	}
+}
+
+// 13. Get Schedule Details: Cross-profile leakage prevention returns 404 when schedule belongs to another profile
+func TestGetScheduleDetail_CrossProfileLeakage(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	userID := "usr-cross"
+	profile1 := "pr-profile-1"
+	profile2 := "pr-profile-2"
+
+	// Both profiles owned by same user
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profile1,
+		OwnerAccountID: userID,
+		DisplayName:    "Profile 1",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profile2,
+		OwnerAccountID: userID,
+		DisplayName:    "Profile 2",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	// Create schedule under Profile 2
+	createdUnderProfile2, _ := svc.CreateSchedule(context.Background(), userID, profile2, "key-cross-01", dto.CreateScheduleRequest{
+		MedicationName: "Profile 2 Drug",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "ONE_TIME",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	// Caller attempts to query schedule of Profile 2 via Profile 1 URL path:
+	// /profiles/pr-profile-1/medication-schedules/{schedule_from_profile_2}
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profile1, createdUnderProfile2.ScheduleID), nil)
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	// Must return 404 Not Found to prevent data leakage across profiles
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected status 404 Not Found (Cross-profile leakage protection), got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// 14. Get Schedule Details: Missing Auth Token returns 401 Unauthorized
+func TestGetScheduleDetail_MissingAuth(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/profiles/pr-any/medication-schedules/sch-any", nil)
+	// No X-Test-User-ID set
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected status 401 Unauthorized, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var errResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(mederrors.AUTH_REQUIRED) {
+		t.Errorf("expected error code AUTH_REQUIRED, got %s", errResp.Error.Code)
 	}
 }

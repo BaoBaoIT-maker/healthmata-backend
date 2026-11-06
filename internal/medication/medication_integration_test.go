@@ -3,6 +3,7 @@ package medication_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"healthmata/internal/medication/dto"
+	mederrors "healthmata/internal/medication/errors"
 	"healthmata/internal/medication/model"
 	"healthmata/internal/medication/repository"
 	"healthmata/internal/medication/service"
@@ -158,6 +160,56 @@ func TestPostgreSQL_MedicationSchedule_Integration(t *testing.T) {
 	err = scopedDB.QueryRowContext(ctx, `SELECT count(*) FROM dose_occurrences WHERE schedule_id = $1::uuid`, resp.ScheduleID).Scan(&occCount)
 	if err != nil || occCount != 6 {
 		t.Fatalf("expected occurrences count to remain 6 after retry, got %d", occCount)
+	}
+
+	// 7. Test GetScheduleDetail against real PostgreSQL
+	detail, err := svc.GetScheduleDetail(ctx, userID, profileID, resp.ScheduleID)
+	if err != nil {
+		t.Fatalf("GetScheduleDetail failed: %v", err)
+	}
+	if detail.ScheduleID != resp.ScheduleID {
+		t.Errorf("expected schedule_id %s, got %s", resp.ScheduleID, detail.ScheduleID)
+	}
+	if detail.Status != model.ScheduleStatusActive {
+		t.Errorf("expected status ACTIVE, got %s", detail.Status)
+	}
+	if detail.MedicationName != "Amoxicillin 500mg" {
+		t.Errorf("expected medication name Amoxicillin 500mg, got %s", detail.MedicationName)
+	}
+	if detail.EffectivePeriod.StartDate != "2026-11-06" {
+		t.Errorf("expected effective_period.start_date 2026-11-06, got %s", detail.EffectivePeriod.StartDate)
+	}
+	if detail.EffectivePeriod.EndDate == nil || *detail.EffectivePeriod.EndDate != "2026-11-08" {
+		t.Errorf("expected effective_period.end_date 2026-11-08")
+	}
+
+	// 8. Test STOPPED schedule status on PostgreSQL
+	if err := repo.UpdateScheduleStatus(ctx, resp.ScheduleID, model.ScheduleStatusStopped); err != nil {
+		t.Fatalf("UpdateScheduleStatus failed: %v", err)
+	}
+	stoppedDetail, err := svc.GetScheduleDetail(ctx, userID, profileID, resp.ScheduleID)
+	if err != nil {
+		t.Fatalf("GetScheduleDetail for stopped schedule failed: %v", err)
+	}
+	if stoppedDetail.Status != model.ScheduleStatusStopped {
+		t.Errorf("expected status STOPPED, got %s", stoppedDetail.Status)
+	}
+
+	// 9. Test cross-profile leakage protection on PostgreSQL
+	otherProfileID := "d3333333-3333-3333-3333-333333333333"
+	_, _ = scopedDB.ExecContext(ctx, `
+		INSERT INTO profiles (id, owner_account_id, display_name, timezone, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, 'Second Profile', 'Asia/Ho_Chi_Minh', NOW(), NOW())
+	`, otherProfileID, userID)
+	_, err = svc.GetScheduleDetail(ctx, userID, otherProfileID, resp.ScheduleID)
+	if !errors.Is(err, mederrors.ErrScheduleNotFound) {
+		t.Fatalf("expected ErrScheduleNotFound for cross-profile access, got %v", err)
+	}
+
+	// 10. Test invalid UUID syntax on PostgreSQL returns ErrScheduleNotFound (not 22P02 database error)
+	_, err = svc.GetScheduleDetail(ctx, userID, profileID, "invalid-uuid-string")
+	if !errors.Is(err, mederrors.ErrScheduleNotFound) {
+		t.Fatalf("expected ErrScheduleNotFound for invalid UUID, got %v", err)
 	}
 }
 

@@ -10,6 +10,7 @@ var (
 	ErrAuthRequired       = errors.New("authentication required")
 	ErrAccessDenied       = errors.New("access denied: account does not have permission for this profile")
 	ErrProfileNotFound    = errors.New("profile not found")
+	ErrScheduleNotFound   = errors.New("medication schedule not found")
 	ErrOperationKeyReused = errors.New("idempotency key reused with different payload")
 	ErrValidationFailed   = errors.New("validation failed")
 	ErrInternalError      = errors.New("internal server error")
@@ -20,6 +21,8 @@ const (
 	MsgAuthRequired       = "Authentication required to access this resource."
 	MsgAccessDenied       = "You do not have permission to access or modify this profile."
 	MsgProfileNotFound    = "The requested profile was not found."
+	MsgScheduleNotFound   = "The requested medication schedule was not found."
+	MsgResourceNotFound   = "The requested resource was not found."
 	MsgOperationKeyReused = "Idempotency key has already been used with a different request payload."
 	MsgValidationFailed   = "The request payload failed validation."
 	MsgInternalError      = "An unexpected server error occurred. Please try again."
@@ -61,6 +64,7 @@ var errCodeMap = []struct {
 	{ErrAuthRequired, AUTH_REQUIRED},
 	{ErrAccessDenied, ACCESS_DENIED},
 	{ErrProfileNotFound, RESOURCE_NOT_FOUND},
+	{ErrScheduleNotFound, RESOURCE_NOT_FOUND},
 	{ErrOperationKeyReused, OPERATION_KEY_REUSED},
 	{ErrValidationFailed, VALIDATION_FAILED},
 }
@@ -83,7 +87,7 @@ func MsgFor(code ErrorCode) string {
 	case ACCESS_DENIED:
 		return MsgAccessDenied
 	case RESOURCE_NOT_FOUND:
-		return MsgProfileNotFound
+		return MsgResourceNotFound
 	case OPERATION_KEY_REUSED:
 		return MsgOperationKeyReused
 	case VALIDATION_FAILED:
