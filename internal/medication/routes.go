@@ -23,9 +23,11 @@ func RegisterRoutes(router gin.IRouter, h *handler.MedicationHandler, authMW gin
 		if authMW != nil {
 			profiles.POST(MedicationSchedulesSubpath, authMW, h.CreateSchedule)
 			profiles.GET(ScheduleDetailSubpath, authMW, h.GetSchedule)
+			profiles.PATCH(ScheduleDetailSubpath, authMW, h.UpdateSchedule)
 		} else {
 			profiles.POST(MedicationSchedulesSubpath, h.CreateSchedule)
 			profiles.GET(ScheduleDetailSubpath, h.GetSchedule)
+			profiles.PATCH(ScheduleDetailSubpath, h.UpdateSchedule)
 		}
 	}
 }

@@ -57,3 +57,25 @@ type ScheduleDetailResponse struct {
 	CreatedAt       string          `json:"created_at"`
 	UpdatedAt       string          `json:"updated_at"`
 }
+
+// UpdateScheduleRequest represents the payload for PATCH /v1/profiles/{profileId}/medication-schedules/{scheduleId}.
+type UpdateScheduleRequest struct {
+	ExpectedVersion int             `json:"expected_version"`
+	MedicationName  *string         `json:"medication_name,omitempty"`
+	Instructions    *string         `json:"instructions,omitempty"`
+	Recurrence      *RecurrenceRule `json:"recurrence,omitempty"`
+	Timezone        *string         `json:"timezone,omitempty"`
+}
+
+// UpdateScheduleResponse represents the successful response body matching Flow 02 PATCH contract.
+type UpdateScheduleResponse struct {
+	OperationID      string          `json:"operation_id"`
+	OperationStatus  string          `json:"operation_status"`
+	ProfileID        string          `json:"profile_id"`
+	ScheduleID       string          `json:"schedule_id"`
+	Version          int             `json:"version"`
+	Status           string          `json:"status"`
+	EffectiveAt      string          `json:"effective_at"`
+	ReminderStatus   *ReminderStatus `json:"reminder_status,omitempty"`
+	OccurrencesCount int             `json:"occurrences_count,omitempty"`
+}

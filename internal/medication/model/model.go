@@ -28,6 +28,7 @@ const (
 
 	// Operation command types and scopes
 	CommandCreateSchedule          = "CREATE_SCHEDULE"
+	CommandUpdateSchedule          = "UPDATE_SCHEDULE"
 	ResourceScopeMedicationSchedule = "medication_schedule"
 
 	// Default timezone if profile or payload is empty

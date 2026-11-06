@@ -11,42 +11,50 @@ var (
 	ErrAccessDenied       = errors.New("access denied: account does not have permission for this profile")
 	ErrProfileNotFound    = errors.New("profile not found")
 	ErrScheduleNotFound   = errors.New("medication schedule not found")
-	ErrOperationKeyReused = errors.New("idempotency key reused with different payload")
-	ErrValidationFailed   = errors.New("validation failed")
-	ErrInternalError      = errors.New("internal server error")
+	ErrOperationKeyReused    = errors.New("idempotency key reused with different payload")
+	ErrValidationFailed      = errors.New("validation failed")
+	ErrVersionConflict       = errors.New("schedule version conflict")
+	ErrResourceStateConflict = errors.New("resource state conflict: schedule is not active")
+	ErrInternalError         = errors.New("internal server error")
 )
 
 const (
 	// Human-readable standard messages
-	MsgAuthRequired       = "Authentication required to access this resource."
-	MsgAccessDenied       = "You do not have permission to access or modify this profile."
-	MsgProfileNotFound    = "The requested profile was not found."
-	MsgScheduleNotFound   = "The requested medication schedule was not found."
-	MsgResourceNotFound   = "The requested resource was not found."
-	MsgOperationKeyReused = "Idempotency key has already been used with a different request payload."
-	MsgValidationFailed   = "The request payload failed validation."
-	MsgInternalError      = "An unexpected server error occurred. Please try again."
+	MsgAuthRequired          = "Authentication required to access this resource."
+	MsgAccessDenied          = "You do not have permission to access or modify this profile."
+	MsgProfileNotFound       = "The requested profile was not found."
+	MsgScheduleNotFound      = "The requested medication schedule was not found."
+	MsgResourceNotFound      = "The requested resource was not found."
+	MsgOperationKeyReused    = "Idempotency key has already been used with a different request payload."
+	MsgValidationFailed      = "The request payload failed validation."
+	MsgVersionConflict       = "The schedule version is stale. Please refresh and try again."
+	MsgResourceStateConflict = "The medication schedule is stopped and cannot be modified."
+	MsgInternalError         = "An unexpected server error occurred. Please try again."
 )
 
 // ErrorCode represents standardized domain error codes for the medication module.
 type ErrorCode string
 
 const (
-	AUTH_REQUIRED        ErrorCode = "AUTH_REQUIRED"
-	ACCESS_DENIED        ErrorCode = "ACCESS_DENIED"
-	RESOURCE_NOT_FOUND   ErrorCode = "RESOURCE_NOT_FOUND"
-	OPERATION_KEY_REUSED ErrorCode = "OPERATION_KEY_REUSED"
-	VALIDATION_FAILED    ErrorCode = "VALIDATION_FAILED"
-	INTERNAL_ERROR       ErrorCode = "INTERNAL_ERROR"
+	AUTH_REQUIRED           ErrorCode = "AUTH_REQUIRED"
+	ACCESS_DENIED           ErrorCode = "ACCESS_DENIED"
+	RESOURCE_NOT_FOUND      ErrorCode = "RESOURCE_NOT_FOUND"
+	OPERATION_KEY_REUSED    ErrorCode = "OPERATION_KEY_REUSED"
+	VERSION_CONFLICT        ErrorCode = "VERSION_CONFLICT"
+	RESOURCE_STATE_CONFLICT ErrorCode = "RESOURCE_STATE_CONFLICT"
+	VALIDATION_FAILED       ErrorCode = "VALIDATION_FAILED"
+	INTERNAL_ERROR          ErrorCode = "INTERNAL_ERROR"
 )
 
 var errorHTTPStatusMap = map[ErrorCode]int{
-	AUTH_REQUIRED:        http.StatusUnauthorized,
-	ACCESS_DENIED:        http.StatusForbidden,
-	RESOURCE_NOT_FOUND:   http.StatusNotFound,
-	OPERATION_KEY_REUSED: http.StatusConflict,
-	VALIDATION_FAILED:    http.StatusUnprocessableEntity,
-	INTERNAL_ERROR:       http.StatusInternalServerError,
+	AUTH_REQUIRED:           http.StatusUnauthorized,
+	ACCESS_DENIED:           http.StatusForbidden,
+	RESOURCE_NOT_FOUND:      http.StatusNotFound,
+	OPERATION_KEY_REUSED:    http.StatusConflict,
+	VERSION_CONFLICT:        http.StatusConflict,
+	RESOURCE_STATE_CONFLICT: http.StatusConflict,
+	VALIDATION_FAILED:       http.StatusUnprocessableEntity,
+	INTERNAL_ERROR:          http.StatusInternalServerError,
 }
 
 // HTTPStatus returns the HTTP status code corresponding to the ErrorCode.
@@ -66,6 +74,8 @@ var errCodeMap = []struct {
 	{ErrProfileNotFound, RESOURCE_NOT_FOUND},
 	{ErrScheduleNotFound, RESOURCE_NOT_FOUND},
 	{ErrOperationKeyReused, OPERATION_KEY_REUSED},
+	{ErrVersionConflict, VERSION_CONFLICT},
+	{ErrResourceStateConflict, RESOURCE_STATE_CONFLICT},
 	{ErrValidationFailed, VALIDATION_FAILED},
 }
 
@@ -90,6 +100,10 @@ func MsgFor(code ErrorCode) string {
 		return MsgResourceNotFound
 	case OPERATION_KEY_REUSED:
 		return MsgOperationKeyReused
+	case VERSION_CONFLICT:
+		return MsgVersionConflict
+	case RESOURCE_STATE_CONFLICT:
+		return MsgResourceStateConflict
 	case VALIDATION_FAILED:
 		return MsgValidationFailed
 	default:

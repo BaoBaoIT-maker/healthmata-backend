@@ -211,6 +211,74 @@ func TestPostgreSQL_MedicationSchedule_Integration(t *testing.T) {
 	if !errors.Is(err, mederrors.ErrScheduleNotFound) {
 		t.Fatalf("expected ErrScheduleNotFound for invalid UUID, got %v", err)
 	}
+
+	// 11. Test live PostgreSQL UpdateSchedule with Optimistic Concurrency
+	updScheduleResp, err := svc.CreateSchedule(ctx, userID, profileID, "live-create-for-update", dto.CreateScheduleRequest{
+		MedicationName: "Losartan 50mg",
+		Instructions:   "1 tablet daily",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+		Timezone: "Asia/Ho_Chi_Minh",
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule for update test failed: %v", err)
+	}
+
+	newMedName := "Losartan 100mg"
+	newInstructions := "1 tablet daily after breakfast"
+	patchIdempKey := "live-patch-idemp-01"
+	updResp, err := svc.UpdateSchedule(ctx, userID, profileID, updScheduleResp.ScheduleID, patchIdempKey, dto.UpdateScheduleRequest{
+		ExpectedVersion: 1,
+		MedicationName:  &newMedName,
+		Instructions:    &newInstructions,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSchedule on PostgreSQL failed: %v", err)
+	}
+	if updResp.Version != 2 {
+		t.Fatalf("expected version 2 after update, got %d", updResp.Version)
+	}
+
+	// Verify revisions count in PostgreSQL
+	var updRevCount int
+	err = scopedDB.QueryRowContext(ctx, `SELECT count(*) FROM schedule_revisions WHERE schedule_id = $1::uuid`, updScheduleResp.ScheduleID).Scan(&updRevCount)
+	if err != nil || updRevCount != 2 {
+		t.Fatalf("expected 2 revisions in PostgreSQL, got %d, err: %v", updRevCount, err)
+	}
+
+	// Verify detail reflection
+	updatedDetail, err := svc.GetScheduleDetail(ctx, userID, profileID, updScheduleResp.ScheduleID)
+	if err != nil {
+		t.Fatalf("GetScheduleDetail after update failed: %v", err)
+	}
+	if updatedDetail.Version != 2 || updatedDetail.MedicationName != "Losartan 100mg" {
+		t.Fatalf("expected updated details, got version %d, name %s", updatedDetail.Version, updatedDetail.MedicationName)
+	}
+
+	// 12. Test Stale Version Conflict on PostgreSQL
+	_, err = svc.UpdateSchedule(ctx, userID, profileID, updScheduleResp.ScheduleID, "another-key", dto.UpdateScheduleRequest{
+		ExpectedVersion: 1, // Stale! DB is at version 2
+		MedicationName:  &newMedName,
+	})
+	if !errors.Is(err, mederrors.ErrVersionConflict) {
+		t.Fatalf("expected ErrVersionConflict on PostgreSQL, got %v", err)
+	}
+
+	// 13. Test Idempotency Retry of UpdateSchedule on PostgreSQL
+	retryUpdResp, err := svc.UpdateSchedule(ctx, userID, profileID, updScheduleResp.ScheduleID, patchIdempKey, dto.UpdateScheduleRequest{
+		ExpectedVersion: 1,
+		MedicationName:  &newMedName,
+		Instructions:    &newInstructions,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSchedule idempotency retry failed: %v", err)
+	}
+	if retryUpdResp.Version != 2 {
+		t.Fatalf("expected version to remain 2 on retry, got %d", retryUpdResp.Version)
+	}
 }
 
 func withSearchPath(rawURL, schema string) (string, error) {

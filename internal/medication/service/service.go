@@ -40,6 +40,14 @@ type MedicationService interface {
 		profileID string,
 		scheduleID string,
 	) (*dto.ScheduleDetailResponse, error)
+	UpdateSchedule(
+		ctx context.Context,
+		actorAccountID string,
+		profileID string,
+		scheduleID string,
+		idempotencyKey string,
+		req dto.UpdateScheduleRequest,
+	) (*dto.UpdateScheduleResponse, error)
 }
 
 type medicationService struct {
@@ -187,7 +195,7 @@ func (s *medicationService) CreateSchedule(
 	}
 
 	// 6. Pre-generate Dose Occurrences (up to 30 days)
-	occurrences := s.generateOccurrences(scheduleID, profileID, recType, validTimes, startDate, endDate, loc, tzName, nowUTC)
+	occurrences := s.generateOccurrences(scheduleID, profileID, recType, validTimes, startDate, endDate, loc, tzName, nowUTC, model.InitialVersion, time.Time{})
 
 	// 7. Persist Schedule, Revision, Occurrences, and Operation record atomically
 	schedule := &model.MedicationSchedule{
@@ -278,6 +286,238 @@ func (s *medicationService) GetScheduleDetail(
 	return detail, nil
 }
 
+func (s *medicationService) UpdateSchedule(
+	ctx context.Context,
+	actorAccountID string,
+	profileID string,
+	scheduleID string,
+	idempotencyKey string,
+	req dto.UpdateScheduleRequest,
+) (*dto.UpdateScheduleResponse, error) {
+	if actorAccountID == "" {
+		return nil, mederrors.ErrAuthRequired
+	}
+	if strings.TrimSpace(profileID) == "" || strings.TrimSpace(scheduleID) == "" {
+		return nil, mederrors.ErrValidationFailed
+	}
+	if req.ExpectedVersion <= 0 {
+		return nil, fmt.Errorf("%w: expected_version must be greater than 0", mederrors.ErrValidationFailed)
+	}
+
+	// 1. Verify access to target profile
+	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	if profile.OwnerAccountID != actorAccountID {
+		return nil, mederrors.ErrAccessDenied
+	}
+
+	// 2. Idempotency Check & Fingerprinting (Must precede OCC check to properly serve duplicate retries)
+	canonicalBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to canonicalize update request: %v", mederrors.ErrInternalError, err)
+	}
+	hash := sha256.Sum256(canonicalBytes)
+	payloadHash := hex.EncodeToString(hash[:])
+
+	opID := strings.TrimSpace(idempotencyKey)
+	if opID != "" {
+		existingOp, getErr := s.repo.GetOperation(ctx, actorAccountID, opID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if existingOp != nil {
+			if existingOp.PayloadHash == payloadHash {
+				var cachedResp dto.UpdateScheduleResponse
+				if unmarshalErr := json.Unmarshal(existingOp.ResponsePayload, &cachedResp); unmarshalErr == nil {
+					return &cachedResp, nil
+				}
+			}
+			return nil, mederrors.ErrOperationKeyReused
+		}
+	} else {
+		generatedID, uuidErr := newUUID()
+		if uuidErr != nil {
+			return nil, fmt.Errorf("%w: failed to generate operation id: %v", mederrors.ErrInternalError, uuidErr)
+		}
+		opID = generatedID
+	}
+
+	// 3. Fetch current schedule details & Optimistic Concurrency check
+	detail, err := s.repo.FindScheduleDetail(ctx, profileID, scheduleID)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Status != model.ScheduleStatusActive {
+		return nil, mederrors.ErrResourceStateConflict
+	}
+	if detail.Version != req.ExpectedVersion {
+		return nil, mederrors.ErrVersionConflict
+	}
+
+	// 4. Resolve Fields (Inherit from current revision if omitted in partial update)
+	medName := detail.MedicationName
+	if req.MedicationName != nil {
+		trimmed := strings.TrimSpace(*req.MedicationName)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: medication_name cannot be empty", mederrors.ErrValidationFailed)
+		}
+		medName = trimmed
+	}
+
+	instructions := detail.Instructions
+	if req.Instructions != nil {
+		instructions = strings.TrimSpace(*req.Instructions)
+	}
+
+	tzName := detail.Timezone
+	if req.Timezone != nil && strings.TrimSpace(*req.Timezone) != "" {
+		tzName = strings.TrimSpace(*req.Timezone)
+	}
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid timezone '%s'", mederrors.ErrValidationFailed, tzName)
+	}
+
+	recRule := detail.Recurrence
+	if req.Recurrence != nil {
+		recType := strings.ToUpper(strings.TrimSpace(req.Recurrence.Type))
+		if recType != "" {
+			if recType != model.RecurrenceDaily && recType != model.RecurrenceWeekdays && recType != model.RecurrenceOneTime {
+				return nil, fmt.Errorf("%w: recurrence type must be DAILY, WEEKDAYS, or ONE_TIME", mederrors.ErrValidationFailed)
+			}
+			recRule.Type = recType
+		}
+
+		if len(req.Recurrence.LocalTimes) > 0 {
+			timeSet := make(map[string]struct{})
+			var validTimes []string
+			for _, tStr := range req.Recurrence.LocalTimes {
+				trimmed := strings.TrimSpace(tStr)
+				if _, parseErr := time.Parse(TimeFormatHM, trimmed); parseErr != nil {
+					return nil, fmt.Errorf("%w: invalid local_time format '%s' (expected HH:mm)", mederrors.ErrValidationFailed, trimmed)
+				}
+				if _, exists := timeSet[trimmed]; !exists {
+					timeSet[trimmed] = struct{}{}
+					validTimes = append(validTimes, trimmed)
+				}
+			}
+			sort.Strings(validTimes)
+			recRule.LocalTimes = validTimes
+		}
+
+		if strings.TrimSpace(req.Recurrence.StartDate) != "" {
+			recRule.StartDate = strings.TrimSpace(req.Recurrence.StartDate)
+		}
+		if req.Recurrence.EndDate != nil {
+			recRule.EndDate = req.Recurrence.EndDate
+		}
+	}
+
+	// Validate parsed dates with location
+	startDate, err := time.ParseInLocation(DateFormatYMD, recRule.StartDate, loc)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid start_date format '%s' (expected YYYY-MM-DD)", mederrors.ErrValidationFailed, recRule.StartDate)
+	}
+	var endDate *time.Time
+	if recRule.EndDate != nil && strings.TrimSpace(*recRule.EndDate) != "" {
+		parsedEnd, parseErr := time.ParseInLocation(DateFormatYMD, strings.TrimSpace(*recRule.EndDate), loc)
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w: invalid end_date format '%s' (expected YYYY-MM-DD)", mederrors.ErrValidationFailed, *recRule.EndDate)
+		}
+		if parsedEnd.Before(startDate) {
+			return nil, fmt.Errorf("%w: end_date cannot be before start_date", mederrors.ErrValidationFailed)
+		}
+		endDate = &parsedEnd
+	}
+
+	// 5. Build New Revision & Pre-generate Future Occurrences
+	nowUTC := time.Now().UTC().Truncate(time.Second)
+	effectiveAt := nowUTC
+	newVersion := req.ExpectedVersion + 1
+
+	recRuleBytes, err := json.Marshal(recRule)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to encode recurrence rule: %v", mederrors.ErrInternalError, err)
+	}
+
+	revisionID, err := newUUID()
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to generate revision id: %v", mederrors.ErrInternalError, err)
+	}
+
+	newRevision := &model.ScheduleRevision{
+		ID:             revisionID,
+		ScheduleID:     scheduleID,
+		Version:        newVersion,
+		EffectiveAt:    effectiveAt,
+		MedicationName: medName,
+		Instructions:   instructions,
+		RecurrenceType: recRule.Type,
+		RecurrenceRule: recRuleBytes,
+		Timezone:       tzName,
+		ActorAccountID: actorAccountID,
+		CreatedAt:      nowUTC,
+	}
+
+	// Start occurrence generation from today or startDate (whichever is later)
+	todayInLoc := time.Date(nowUTC.In(loc).Year(), nowUTC.In(loc).Month(), nowUTC.In(loc).Day(), 0, 0, 0, 0, loc)
+	genStartDate := startDate
+	if todayInLoc.After(startDate) {
+		genStartDate = todayInLoc
+	}
+
+	newOccurrences := s.generateOccurrences(
+		scheduleID,
+		profileID,
+		recRule.Type,
+		recRule.LocalTimes,
+		genStartDate,
+		endDate,
+		loc,
+		tzName,
+		nowUTC,
+		newVersion,
+		effectiveAt,
+	)
+
+	// 6. Build response payload & Operation record
+	resp := &dto.UpdateScheduleResponse{
+		OperationID:      opID,
+		OperationStatus:  model.OperationStatusSucceeded,
+		ProfileID:        profileID,
+		ScheduleID:       scheduleID,
+		Version:          newVersion,
+		Status:           model.ScheduleStatusActive,
+		EffectiveAt:      effectiveAt.Format(time.RFC3339),
+		OccurrencesCount: len(newOccurrences),
+	}
+
+	respBytes, err := json.Marshal(resp)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to serialize update response: %v", mederrors.ErrInternalError, err)
+	}
+
+	op := &model.Operation{
+		ID:              opID,
+		ActorAccountID:  actorAccountID,
+		ResourceScope:   model.ResourceScopeMedicationSchedule,
+		CommandType:     model.CommandUpdateSchedule,
+		PayloadHash:     payloadHash,
+		Status:          model.OperationStatusSucceeded,
+		ResponsePayload: respBytes,
+		CreatedAt:       nowUTC,
+	}
+
+	// 7. Execute transactional persistence
+	if err := s.repo.UpdateScheduleTx(ctx, op, scheduleID, profileID, req.ExpectedVersion, newRevision, newOccurrences, effectiveAt); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
 // generateOccurrences builds stable dose occurrences across the pre-generation window.
 // ponytail: 30-day pre-generation window; ceiling: schedules running beyond 30 days require scheduled background replenishment (Flow 08/worker) or lazy on-demand generation in Flow 03.
 func (s *medicationService) generateOccurrences(
@@ -290,6 +530,8 @@ func (s *medicationService) generateOccurrences(
 	loc *time.Location,
 	tzName string,
 	createdAt time.Time,
+	scheduleVersion int,
+	effectiveAfter time.Time,
 ) []model.DoseOccurrence {
 	var occurrences []model.DoseOccurrence
 
@@ -330,6 +572,11 @@ func (s *medicationService) generateOccurrences(
 				)
 				scheduledAtUTC := localScheduled.UTC()
 
+				// If effectiveAfter is specified, only include future occurrences
+				if !effectiveAfter.IsZero() && !scheduledAtUTC.After(effectiveAfter) {
+					continue
+				}
+
 				// Deterministic stable occurrence ID: hex_sha256(scheduleID + "_" + scheduled_at_rfc3339)[:24]
 				hashInput := fmt.Sprintf("%s_%s", scheduleID, scheduledAtUTC.Format(time.RFC3339))
 				sum := sha256.Sum256([]byte(hashInput))
@@ -338,12 +585,12 @@ func (s *medicationService) generateOccurrences(
 				occurrences = append(occurrences, model.DoseOccurrence{
 					ID:              occID,
 					ScheduleID:      scheduleID,
-					ScheduleVersion: model.InitialVersion,
+					ScheduleVersion: scheduleVersion,
 					ProfileID:       profileID,
 					ScheduledAt:     scheduledAtUTC,
 					Timezone:        tzName,
 					Status:          model.OccurrenceStatusPending,
-					Version:         model.InitialVersion,
+					Version:         scheduleVersion,
 					CreatedAt:       createdAt,
 				})
 			}

@@ -147,6 +147,52 @@ func (m *mockMedicationRepository) UpdateScheduleStatus(ctx context.Context, sch
 	return nil
 }
 
+func (m *mockMedicationRepository) UpdateScheduleTx(
+	ctx context.Context,
+	op *model.Operation,
+	scheduleID, profileID string,
+	expectedVersion int,
+	newRev *model.ScheduleRevision,
+	newOccurrences []model.DoseOccurrence,
+	effectiveAt time.Time,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sched, ok := m.schedules[scheduleID]
+	if !ok || sched.ProfileID != profileID {
+		return mederrors.ErrScheduleNotFound
+	}
+	if sched.Status != model.ScheduleStatusActive {
+		return mederrors.ErrResourceStateConflict
+	}
+	if sched.CurrentVersion != expectedVersion {
+		return mederrors.ErrVersionConflict
+	}
+
+	sched.CurrentVersion = sched.CurrentVersion + 1
+	sched.UpdatedAt = newRev.CreatedAt
+	m.revisions[newRev.ID] = newRev
+
+	// Retain occurrences <= effectiveAt or status != PENDING
+	var keptOccurrences []model.DoseOccurrence
+	for _, occ := range m.occurrences {
+		if occ.ScheduleID == scheduleID && occ.ProfileID == profileID {
+			if occ.ScheduledAt.After(effectiveAt) && occ.Status == model.OccurrenceStatusPending {
+				continue // Discard future unrecorded occurrences
+			}
+		}
+		keptOccurrences = append(keptOccurrences, occ)
+	}
+	m.occurrences = append(keptOccurrences, newOccurrences...)
+
+	if op != nil {
+		key := op.ActorAccountID + ":" + op.ID
+		m.operations[key] = op
+	}
+	return nil
+}
+
 func setupTestServer(repo repository.MedicationRepository) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -993,5 +1039,411 @@ func TestGetScheduleDetail_MissingAuth(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &errResp)
 	if errResp.Error.Code != string(mederrors.AUTH_REQUIRED) {
 		t.Errorf("expected error code AUTH_REQUIRED, got %s", errResp.Error.Code)
+	}
+}
+
+// 15. Update Schedule: Happy Path persists changes, increments version to 2, reports actual effective time
+func TestUpdateSchedule_HappyPath(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-upd-001"
+	userID := "usr-upd-001"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Mai Update",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, err := svc.CreateSchedule(context.Background(), userID, profileID, "key-upd-create-01", dto.CreateScheduleRequest{
+		MedicationName: "Metformin 500mg",
+		Instructions:   "Uong sau bua sang",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+		Timezone: "Asia/Ho_Chi_Minh",
+	})
+	if err != nil {
+		t.Fatalf("failed to create schedule: %v", err)
+	}
+
+	newInstructions := "Uong sau bua toi"
+	patchBody := dto.UpdateScheduleRequest{
+		ExpectedVersion: created.Version,
+		Instructions:    &newInstructions,
+		Recurrence: &dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"20:00"},
+			StartDate:  "2026-11-10",
+		},
+	}
+	bodyBytes, _ := json.Marshal(patchBody)
+
+	req := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+	req.Header.Set(handler.HeaderIdempotencyKey, "key-upd-patch-01")
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool                       `json:"success"`
+		Message string                     `json:"message"`
+		Data    dto.UpdateScheduleResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+
+	if !resp.Success {
+		t.Errorf("expected success: true")
+	}
+	if resp.Data.Version != 2 {
+		t.Errorf("expected incremented version 2, got %d", resp.Data.Version)
+	}
+	if resp.Data.Status != model.ScheduleStatusActive {
+		t.Errorf("expected status ACTIVE, got %s", resp.Data.Status)
+	}
+	if resp.Data.EffectiveAt == "" {
+		t.Errorf("expected effective_at timestamp to be reported")
+	}
+}
+
+// 16. Update Schedule: Version Conflict rejects stale version
+func TestUpdateSchedule_VersionConflict(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-upd-002"
+	userID := "usr-upd-002"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Mai Conflict",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "key-upd-create-02", dto.CreateScheduleRequest{
+		MedicationName: "Panadol",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "ONE_TIME",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	// Client sends expected_version = 99 (stale version)
+	patchBody := dto.UpdateScheduleRequest{
+		ExpectedVersion: 99,
+		MedicationName:  func(s string) *string { return &s }("Panadol Extra"),
+	}
+	bodyBytes, _ := json.Marshal(patchBody)
+
+	req := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected status 409 Conflict, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var errResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(mederrors.VERSION_CONFLICT) {
+		t.Errorf("expected error code VERSION_CONFLICT, got %s", errResp.Error.Code)
+	}
+}
+
+// 17. Update Schedule: Idempotency Hit returns cached response
+func TestUpdateSchedule_Idempotency_SamePayload(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-upd-003"
+	userID := "usr-upd-003"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Mai Idemp",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "key-upd-create-03", dto.CreateScheduleRequest{
+		MedicationName: "Insulin",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"07:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	patchBody := dto.UpdateScheduleRequest{
+		ExpectedVersion: 1,
+		Instructions:    func(s string) *string { return &s }("Tiếp tục theo dõi"),
+	}
+	bodyBytes, _ := json.Marshal(patchBody)
+
+	idempKey := "key-update-idemp-same"
+
+	// First PATCH request
+	req1 := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(bodyBytes))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Test-User-ID", userID)
+	req1.Header.Set(handler.HeaderIdempotencyKey, idempKey)
+
+	w1 := httptest.NewRecorder()
+	router.ServeHTTP(w1, req1)
+
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected first request 200 OK, got %d: %s", w1.Code, w1.Body.String())
+	}
+
+	// Retry with SAME key and SAME body
+	req2 := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(bodyBytes))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Test-User-ID", userID)
+	req2.Header.Set(handler.HeaderIdempotencyKey, idempKey)
+
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req2)
+
+	if w2.Code != http.StatusOK {
+		t.Fatalf("expected retry request 200 OK, got %d: %s", w2.Code, w2.Body.String())
+	}
+
+	var resp1, resp2 struct {
+		Data dto.UpdateScheduleResponse `json:"data"`
+	}
+	_ = json.Unmarshal(w1.Body.Bytes(), &resp1)
+	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
+
+	if resp1.Data.Version != resp2.Data.Version || resp2.Data.Version != 2 {
+		t.Errorf("expected version to remain 2, got %d and %d", resp1.Data.Version, resp2.Data.Version)
+	}
+}
+
+// 18. Update Schedule: Idempotency Key Reused with Changed Payload is Rejected
+func TestUpdateSchedule_Idempotency_KeyReused_DiffPayload(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-upd-004"
+	userID := "usr-upd-004"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Mai Idemp Diff",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "key-upd-create-04", dto.CreateScheduleRequest{
+		MedicationName: "Aspirin",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	idempKey := "key-update-idemp-diff"
+
+	// Request 1
+	body1, _ := json.Marshal(dto.UpdateScheduleRequest{
+		ExpectedVersion: 1,
+		MedicationName:  func(s string) *string { return &s }("Aspirin 81mg"),
+	})
+	req1 := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(body1))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Test-User-ID", userID)
+	req1.Header.Set(handler.HeaderIdempotencyKey, idempKey)
+
+	w1 := httptest.NewRecorder()
+	router.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected request 1 200 OK, got %d", w1.Code)
+	}
+
+	// Request 2 with SAME key but DIFFERENT body
+	body2, _ := json.Marshal(dto.UpdateScheduleRequest{
+		ExpectedVersion: 1,
+		MedicationName:  func(s string) *string { return &s }("Aspirin 100mg TAMPERED"),
+	})
+	req2 := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(body2))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Test-User-ID", userID)
+	req2.Header.Set(handler.HeaderIdempotencyKey, idempKey)
+
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req2)
+
+	if w2.Code != http.StatusConflict {
+		t.Fatalf("expected status 409 Conflict, got %d: %s", w2.Code, w2.Body.String())
+	}
+
+	var errResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w2.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(mederrors.OPERATION_KEY_REUSED) {
+		t.Errorf("expected error code OPERATION_KEY_REUSED, got %s", errResp.Error.Code)
+	}
+}
+
+// 19. Update Schedule: Stopped Schedule Conflict
+func TestUpdateSchedule_StoppedSchedule_Conflict(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-upd-005"
+	userID := "usr-upd-005"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Mai Stopped",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "key-upd-create-05", dto.CreateScheduleRequest{
+		MedicationName: "Stopped Drug",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+	// Stop the schedule
+	_ = repo.UpdateScheduleStatus(context.Background(), created.ScheduleID, model.ScheduleStatusStopped)
+
+	patchBody, _ := json.Marshal(dto.UpdateScheduleRequest{
+		ExpectedVersion: 1,
+		Instructions:    func(s string) *string { return &s }("Try to edit stopped"),
+	})
+	req := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(patchBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for stopped schedule, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var errResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &errResp)
+	if errResp.Error.Code != string(mederrors.RESOURCE_STATE_CONFLICT) {
+		t.Errorf("expected error code RESOURCE_STATE_CONFLICT, got %s", errResp.Error.Code)
+	}
+}
+
+// 20. Update Schedule: Preserves Historical Dose Occurrences
+func TestUpdateSchedule_PreservesHistoricalOccurrences(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "pr-upd-006"
+	userID := "usr-upd-006"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Mai Hist",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "key-upd-create-06", dto.CreateScheduleRequest{
+		MedicationName: "Chronic Med",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-01",
+		},
+	})
+
+	// Manually mark one past dose occurrence as TAKEN
+	repo.mu.Lock()
+	for i := range repo.occurrences {
+		if repo.occurrences[i].ScheduleID == created.ScheduleID {
+			repo.occurrences[i].Status = model.OccurrenceStatusTaken
+			repo.occurrences[i].ScheduledAt = time.Now().UTC().Add(-24 * time.Hour)
+			break
+		}
+	}
+	repo.mu.Unlock()
+
+	// Update schedule to new time 20:00
+	patchBody, _ := json.Marshal(dto.UpdateScheduleRequest{
+		ExpectedVersion: 1,
+		Recurrence: &dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"20:00"},
+			StartDate:  "2026-11-01",
+		},
+	})
+	req := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/profiles/%s/medication-schedules/%s", profileID, created.ScheduleID), bytes.NewReader(patchBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Verify that the historical TAKEN occurrence is still in DB and intact
+	repo.mu.RLock()
+	var foundTaken bool
+	for _, occ := range repo.occurrences {
+		if occ.ScheduleID == created.ScheduleID && occ.Status == model.OccurrenceStatusTaken {
+			foundTaken = true
+			if occ.ScheduleVersion != 1 {
+				t.Errorf("historical occurrence version changed! Expected 1, got %d", occ.ScheduleVersion)
+			}
+			break
+		}
+	}
+	repo.mu.RUnlock()
+
+	if !foundTaken {
+		t.Fatalf("historical TAKEN occurrence was unexpectedly deleted or modified!")
 	}
 }

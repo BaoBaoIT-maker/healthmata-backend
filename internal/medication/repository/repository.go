@@ -27,6 +27,15 @@ type MedicationRepository interface {
 	) error
 	FindScheduleDetail(ctx context.Context, profileID, scheduleID string) (*dto.ScheduleDetailResponse, error)
 	UpdateScheduleStatus(ctx context.Context, scheduleID, status string) error
+	UpdateScheduleTx(
+		ctx context.Context,
+		op *model.Operation,
+		scheduleID, profileID string,
+		expectedVersion int,
+		newRev *model.ScheduleRevision,
+		newOccurrences []model.DoseOccurrence,
+		effectiveAt time.Time,
+	) error
 }
 
 type pgMedicationRepository struct {
@@ -315,5 +324,152 @@ func (r *pgMedicationRepository) UpdateScheduleStatus(ctx context.Context, sched
 	if rows == 0 {
 		return mederrors.ErrScheduleNotFound
 	}
+	return nil
+}
+
+func (r *pgMedicationRepository) UpdateScheduleTx(
+	ctx context.Context,
+	op *model.Operation,
+	scheduleID, profileID string,
+	expectedVersion int,
+	newRev *model.ScheduleRevision,
+	newOccurrences []model.DoseOccurrence,
+	effectiveAt time.Time,
+) error {
+	if !model.IsValidUUID(scheduleID) || !model.IsValidUUID(profileID) {
+		return mederrors.ErrScheduleNotFound
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin transaction failed: %w", err)
+	}
+	defer tx.Rollback()
+
+	// 1. Optimistic concurrency check & update medication_schedules
+	updateQuery := `
+		UPDATE medication_schedules
+		SET current_version = current_version + 1, updated_at = $1
+		WHERE id = $2 AND profile_id = $3 AND current_version = $4 AND status = $5
+	`
+	res, err := tx.ExecContext(ctx, updateQuery, newRev.CreatedAt, scheduleID, profileID, expectedVersion, model.ScheduleStatusActive)
+	if err != nil {
+		return fmt.Errorf("update medication schedule version failed: %w", err)
+	}
+
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		// Identify precise root cause of conflict
+		checkQuery := `SELECT current_version, status FROM medication_schedules WHERE id = $1 AND profile_id = $2`
+		var currentVer int
+		var status string
+		scanErr := tx.QueryRowContext(ctx, checkQuery, scheduleID, profileID).Scan(&currentVer, &status)
+		if scanErr != nil {
+			if errors.Is(scanErr, sql.ErrNoRows) {
+				return mederrors.ErrScheduleNotFound
+			}
+			return fmt.Errorf("verify schedule conflict failed: %w", scanErr)
+		}
+		if status != model.ScheduleStatusActive {
+			return mederrors.ErrResourceStateConflict
+		}
+		if currentVer != expectedVersion {
+			return mederrors.ErrVersionConflict
+		}
+		return mederrors.ErrScheduleNotFound
+	}
+
+	// 2. Insert new immutable schedule_revisions row
+	revQuery := `
+		INSERT INTO schedule_revisions (
+			id, schedule_id, version, effective_at, medication_name,
+			instructions, recurrence_type, recurrence_rule, timezone,
+			actor_account_id, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`
+	if _, err := tx.ExecContext(ctx, revQuery,
+		newRev.ID,
+		newRev.ScheduleID,
+		newRev.Version,
+		newRev.EffectiveAt,
+		newRev.MedicationName,
+		newRev.Instructions,
+		newRev.RecurrenceType,
+		newRev.RecurrenceRule,
+		newRev.Timezone,
+		newRev.ActorAccountID,
+		newRev.CreatedAt,
+	); err != nil {
+		return fmt.Errorf("insert new schedule revision failed: %w", err)
+	}
+
+	// 3. Clear unrecorded future dose occurrences after effectiveAt
+	cleanQuery := `
+		DELETE FROM dose_occurrences
+		WHERE schedule_id = $1 AND profile_id = $2 AND scheduled_at > $3 AND status = $4
+	`
+	if _, err := tx.ExecContext(ctx, cleanQuery, scheduleID, profileID, effectiveAt, model.OccurrenceStatusPending); err != nil {
+		return fmt.Errorf("clean future occurrences failed: %w", err)
+	}
+
+	// 4. Batch insert new dose occurrences
+	if len(newOccurrences) > 0 {
+		occStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO dose_occurrences (
+				id, schedule_id, schedule_version, profile_id, scheduled_at,
+				timezone, status, version, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`)
+		if err != nil {
+			return fmt.Errorf("prepare new occurrence stmt failed: %w", err)
+		}
+		defer occStmt.Close()
+
+		for _, occ := range newOccurrences {
+			if _, err := occStmt.ExecContext(ctx,
+				occ.ID,
+				occ.ScheduleID,
+				occ.ScheduleVersion,
+				occ.ProfileID,
+				occ.ScheduledAt,
+				occ.Timezone,
+				occ.Status,
+				occ.Version,
+				occ.CreatedAt,
+			); err != nil {
+				return fmt.Errorf("insert new occurrence failed: %w", err)
+			}
+		}
+	}
+
+	// 5. Insert operation record (if provided)
+	if op != nil {
+		opQuery := `
+			INSERT INTO operations (
+				id, actor_account_id, resource_scope, command_type,
+				payload_hash, status, response_payload, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`
+		if _, err := tx.ExecContext(ctx, opQuery,
+			op.ID,
+			op.ActorAccountID,
+			op.ResourceScope,
+			op.CommandType,
+			op.PayloadHash,
+			op.Status,
+			op.ResponsePayload,
+			op.CreatedAt,
+		); err != nil {
+			return fmt.Errorf("insert operation failed: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit update transaction failed: %w", err)
+	}
+
 	return nil
 }
