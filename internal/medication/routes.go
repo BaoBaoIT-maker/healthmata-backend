@@ -14,6 +14,7 @@ const (
 	ProfilesRouteGroup         = "/profiles"
 	MedicationSchedulesSubpath = "/:profileId/medication-schedules"
 	ScheduleDetailSubpath      = "/:profileId/medication-schedules/:scheduleId"
+	StopScheduleSubpath        = "/:profileId/medication-schedules/:scheduleId/stop"
 )
 
 // RegisterRoutes registers the medication routes onto the provided gin router.
@@ -25,11 +26,13 @@ func RegisterRoutes(router gin.IRouter, h *handler.MedicationHandler, authMW gin
 			profiles.GET(MedicationSchedulesSubpath, authMW, h.ListSchedules)
 			profiles.GET(ScheduleDetailSubpath, authMW, h.GetSchedule)
 			profiles.PATCH(ScheduleDetailSubpath, authMW, h.UpdateSchedule)
+			profiles.POST(StopScheduleSubpath, authMW, h.StopSchedule)
 		} else {
 			profiles.POST(MedicationSchedulesSubpath, h.CreateSchedule)
 			profiles.GET(MedicationSchedulesSubpath, h.ListSchedules)
 			profiles.GET(ScheduleDetailSubpath, h.GetSchedule)
 			profiles.PATCH(ScheduleDetailSubpath, h.UpdateSchedule)
+			profiles.POST(StopScheduleSubpath, h.StopSchedule)
 		}
 	}
 }

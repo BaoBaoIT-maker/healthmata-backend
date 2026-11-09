@@ -26,6 +26,7 @@ const (
 	MsgScheduleFound     = "MEDICATION_SCHEDULE_FOUND"
 	MsgSchedulesFound    = "MEDICATION_SCHEDULES_FOUND"
 	MsgScheduleUpdated   = "MEDICATION_SCHEDULE_UPDATED"
+	MsgScheduleStopped   = "MEDICATION_SCHEDULE_STOPPED"
 )
 
 // MedicationHandler manages HTTP requests for the medication module.
@@ -268,4 +269,66 @@ func (h *MedicationHandler) UpdateSchedule(c *gin.Context) {
 	}
 
 	response.Success(c, http.StatusOK, MsgScheduleUpdated, result)
+}
+
+// StopSchedule handles POST /v1/profiles/:profileId/medication-schedules/:scheduleId/stop
+func (h *MedicationHandler) StopSchedule(c *gin.Context) {
+	actorAccountID := c.GetString(ContextKeyUserID)
+	if actorAccountID == "" {
+		response.Error(
+			c,
+			http.StatusUnauthorized,
+			string(mederrors.AUTH_REQUIRED),
+			mederrors.MsgFor(mederrors.AUTH_REQUIRED),
+		)
+		return
+	}
+
+	profileID := c.Param(ParamProfileID)
+	if profileID == "" {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			mederrors.MsgFor(mederrors.VALIDATION_FAILED),
+		)
+		return
+	}
+
+	scheduleID := c.Param(ParamScheduleID)
+	if scheduleID == "" {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			mederrors.MsgFor(mederrors.VALIDATION_FAILED),
+		)
+		return
+	}
+
+	var req dto.StopScheduleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			err.Error(),
+		)
+		return
+	}
+
+	idempotencyKey := c.GetHeader(HeaderIdempotencyKey)
+
+	result, err := h.svc.StopSchedule(c.Request.Context(), actorAccountID, profileID, scheduleID, idempotencyKey, req)
+	if err != nil {
+		code, status := mederrors.FromError(err)
+		msg := err.Error()
+		if code == mederrors.INTERNAL_ERROR {
+			msg = mederrors.MsgFor(mederrors.INTERNAL_ERROR)
+		}
+		response.Error(c, status, string(code), msg)
+		return
+	}
+
+	response.Success(c, http.StatusOK, MsgScheduleStopped, result)
 }

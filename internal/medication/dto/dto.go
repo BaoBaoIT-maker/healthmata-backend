@@ -94,3 +94,22 @@ type ListSchedulesResponse struct {
 	Items      []ScheduleDetailResponse `json:"items"`
 	Pagination PaginationMeta           `json:"pagination"`
 }
+
+// StopScheduleRequest represents the payload for POST /v1/profiles/{profileId}/medication-schedules/{scheduleId}/stop.
+type StopScheduleRequest struct {
+	ExpectedVersion int     `json:"expected_version"`
+	StoppedAt       *string `json:"stopped_at,omitempty"`
+}
+
+// StopScheduleResponse represents the successful response body matching Flow 02 Stop contract.
+type StopScheduleResponse struct {
+	OperationID      string          `json:"operation_id"`
+	OperationStatus  string          `json:"operation_status"`
+	ProfileID        string          `json:"profile_id"`
+	ScheduleID       string          `json:"schedule_id"`
+	Version          int             `json:"version"`
+	Status           string          `json:"status"`
+	EffectiveAt      string          `json:"effective_at"`
+	ReminderStatus   *ReminderStatus `json:"reminder_status,omitempty"`
+	OccurrencesCount int             `json:"occurrences_count,omitempty"`
+}

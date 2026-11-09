@@ -59,6 +59,14 @@ type MedicationService interface {
 		idempotencyKey string,
 		req dto.UpdateScheduleRequest,
 	) (*dto.UpdateScheduleResponse, error)
+	StopSchedule(
+		ctx context.Context,
+		actorAccountID string,
+		profileID string,
+		scheduleID string,
+		idempotencyKey string,
+		req dto.StopScheduleRequest,
+	) (*dto.StopScheduleResponse, error)
 }
 
 type medicationService struct {
@@ -590,6 +598,150 @@ func (s *medicationService) UpdateSchedule(
 
 	// 7. Execute transactional persistence
 	if err := s.repo.UpdateScheduleTx(ctx, op, scheduleID, profileID, req.ExpectedVersion, newRevision, newOccurrences, effectiveAt); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+func (s *medicationService) StopSchedule(
+	ctx context.Context,
+	actorAccountID string,
+	profileID string,
+	scheduleID string,
+	idempotencyKey string,
+	req dto.StopScheduleRequest,
+) (*dto.StopScheduleResponse, error) {
+	if actorAccountID == "" {
+		return nil, mederrors.ErrAuthRequired
+	}
+	if strings.TrimSpace(profileID) == "" || strings.TrimSpace(scheduleID) == "" {
+		return nil, mederrors.ErrValidationFailed
+	}
+	if req.ExpectedVersion <= 0 {
+		return nil, fmt.Errorf("%w: expected_version must be greater than 0", mederrors.ErrValidationFailed)
+	}
+
+	// 1. Verify access to target profile
+	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	if profile.OwnerAccountID != actorAccountID {
+		return nil, mederrors.ErrAccessDenied
+	}
+
+	// 2. Idempotency Check & Fingerprinting (Must precede OCC check)
+	canonicalBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to canonicalize stop request: %v", mederrors.ErrInternalError, err)
+	}
+	hash := sha256.Sum256(canonicalBytes)
+	payloadHash := hex.EncodeToString(hash[:])
+
+	opID := strings.TrimSpace(idempotencyKey)
+	if opID != "" {
+		existingOp, getErr := s.repo.GetOperation(ctx, actorAccountID, opID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if existingOp != nil {
+			if existingOp.PayloadHash == payloadHash {
+				var cachedResp dto.StopScheduleResponse
+				if unmarshalErr := json.Unmarshal(existingOp.ResponsePayload, &cachedResp); unmarshalErr == nil {
+					return &cachedResp, nil
+				}
+			}
+			return nil, mederrors.ErrOperationKeyReused
+		}
+	} else {
+		generatedID, uuidErr := newUUID()
+		if uuidErr != nil {
+			return nil, fmt.Errorf("%w: failed to generate operation id: %v", mederrors.ErrInternalError, uuidErr)
+		}
+		opID = generatedID
+	}
+
+	// 3. Fetch current schedule details & Optimistic Concurrency check
+	detail, err := s.repo.FindScheduleDetail(ctx, profileID, scheduleID)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Status != model.ScheduleStatusActive {
+		return nil, mederrors.ErrResourceStateConflict
+	}
+	if detail.Version != req.ExpectedVersion {
+		return nil, mederrors.ErrVersionConflict
+	}
+
+	// 4. Resolve effectiveAt
+	effectiveAt := time.Now().UTC()
+	if req.StoppedAt != nil && strings.TrimSpace(*req.StoppedAt) != "" {
+		parsedTime, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(*req.StoppedAt))
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w: invalid stopped_at format '%s' (expected RFC3339)", mederrors.ErrValidationFailed, *req.StoppedAt)
+		}
+		effectiveAt = parsedTime.UTC()
+	}
+
+	// 5. Build New Revision Snapshot & Operation
+	newVersion := req.ExpectedVersion + 1
+	recRuleBytes, err := json.Marshal(detail.Recurrence)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to encode recurrence rule: %v", mederrors.ErrInternalError, err)
+	}
+
+	revisionID, err := newUUID()
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to generate revision id: %v", mederrors.ErrInternalError, err)
+	}
+
+	newRev := &model.ScheduleRevision{
+		ID:             revisionID,
+		ScheduleID:     scheduleID,
+		Version:        newVersion,
+		EffectiveAt:    effectiveAt,
+		MedicationName: detail.MedicationName,
+		Instructions:   detail.Instructions,
+		RecurrenceType: detail.Recurrence.Type,
+		RecurrenceRule: recRuleBytes,
+		Timezone:       detail.Timezone,
+		ActorAccountID: actorAccountID,
+		CreatedAt:      effectiveAt,
+	}
+
+	resp := &dto.StopScheduleResponse{
+		OperationID:     opID,
+		OperationStatus: model.OperationStatusSucceeded,
+		ProfileID:       profileID,
+		ScheduleID:      scheduleID,
+		Version:         newVersion,
+		Status:          model.ScheduleStatusStopped,
+		EffectiveAt:     effectiveAt.UTC().Format(time.RFC3339),
+		ReminderStatus: &dto.ReminderStatus{
+			Enabled:   false,
+			UpdatedAt: effectiveAt.UTC().Format(time.RFC3339),
+		},
+	}
+
+	respBytes, err := json.Marshal(resp)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to marshal response payload: %v", mederrors.ErrInternalError, err)
+	}
+
+	op := &model.Operation{
+		ID:              opID,
+		ActorAccountID:  actorAccountID,
+		ResourceScope:   model.ResourceScopeMedicationSchedule,
+		CommandType:     model.CommandStopSchedule,
+		PayloadHash:     payloadHash,
+		Status:          model.OperationStatusSucceeded,
+		ResponsePayload: respBytes,
+		CreatedAt:       effectiveAt,
+	}
+
+	// 6. Execute Transaction
+	if err := s.repo.StopScheduleTx(ctx, op, scheduleID, profileID, req.ExpectedVersion, newRev, effectiveAt); err != nil {
 		return nil, err
 	}
 

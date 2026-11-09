@@ -37,6 +37,14 @@ type MedicationRepository interface {
 		newOccurrences []model.DoseOccurrence,
 		effectiveAt time.Time,
 	) error
+	StopScheduleTx(
+		ctx context.Context,
+		op *model.Operation,
+		scheduleID, profileID string,
+		expectedVersion int,
+		newRev *model.ScheduleRevision,
+		effectiveAt time.Time,
+	) error
 }
 
 type pgMedicationRepository struct {
@@ -470,6 +478,129 @@ func (r *pgMedicationRepository) UpdateScheduleTx(
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit update transaction failed: %w", err)
+	}
+
+	return nil
+}
+
+func (r *pgMedicationRepository) StopScheduleTx(
+	ctx context.Context,
+	op *model.Operation,
+	scheduleID, profileID string,
+	expectedVersion int,
+	newRev *model.ScheduleRevision,
+	effectiveAt time.Time,
+) error {
+	if !model.IsValidUUID(scheduleID) || !model.IsValidUUID(profileID) {
+		return mederrors.ErrScheduleNotFound
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin transaction failed: %w", err)
+	}
+	defer tx.Rollback()
+
+	// 1. Optimistic Concurrency Control (OCC) & Status update to STOPPED
+	schedQuery := `
+		UPDATE medication_schedules
+		SET status = $1, current_version = current_version + 1, updated_at = $2
+		WHERE id = $3 AND profile_id = $4 AND current_version = $5 AND status = $6
+	`
+	res, err := tx.ExecContext(ctx, schedQuery,
+		model.ScheduleStatusStopped,
+		effectiveAt,
+		scheduleID,
+		profileID,
+		expectedVersion,
+		model.ScheduleStatusActive,
+	)
+	if err != nil {
+		return fmt.Errorf("update schedule status to STOPPED failed: %w", err)
+	}
+
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		// Identify root cause of failure
+		checkQuery := `SELECT current_version, status FROM medication_schedules WHERE id = $1 AND profile_id = $2`
+		var currentVer int
+		var status string
+		scanErr := tx.QueryRowContext(ctx, checkQuery, scheduleID, profileID).Scan(&currentVer, &status)
+		if scanErr != nil {
+			if errors.Is(scanErr, sql.ErrNoRows) {
+				return mederrors.ErrScheduleNotFound
+			}
+			return fmt.Errorf("verify stop schedule conflict failed: %w", scanErr)
+		}
+		if status != model.ScheduleStatusActive {
+			return mederrors.ErrResourceStateConflict
+		}
+		if currentVer != expectedVersion {
+			return mederrors.ErrVersionConflict
+		}
+		return mederrors.ErrScheduleNotFound
+	}
+
+	// 2. Insert new immutable revision snapshot representing the stopped state
+	revQuery := `
+		INSERT INTO schedule_revisions (
+			id, schedule_id, version, effective_at, medication_name,
+			instructions, recurrence_type, recurrence_rule, timezone,
+			actor_account_id, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`
+	if _, err := tx.ExecContext(ctx, revQuery,
+		newRev.ID,
+		newRev.ScheduleID,
+		newRev.Version,
+		newRev.EffectiveAt,
+		newRev.MedicationName,
+		newRev.Instructions,
+		newRev.RecurrenceType,
+		newRev.RecurrenceRule,
+		newRev.Timezone,
+		newRev.ActorAccountID,
+		newRev.CreatedAt,
+	); err != nil {
+		return fmt.Errorf("insert stop schedule revision failed: %w", err)
+	}
+
+	// 3. Clear unrecorded future pending dose occurrences after effectiveAt
+	cleanQuery := `
+		DELETE FROM dose_occurrences
+		WHERE schedule_id = $1 AND profile_id = $2 AND scheduled_at > $3 AND status = $4
+	`
+	if _, err := tx.ExecContext(ctx, cleanQuery, scheduleID, profileID, effectiveAt, model.OccurrenceStatusPending); err != nil {
+		return fmt.Errorf("clean future occurrences failed: %w", err)
+	}
+
+	// 4. Insert operation record (if provided)
+	if op != nil {
+		opQuery := `
+			INSERT INTO operations (
+				id, actor_account_id, resource_scope, command_type,
+				payload_hash, status, response_payload, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`
+		if _, err := tx.ExecContext(ctx, opQuery,
+			op.ID,
+			op.ActorAccountID,
+			op.ResourceScope,
+			op.CommandType,
+			op.PayloadHash,
+			op.Status,
+			op.ResponsePayload,
+			op.CreatedAt,
+		); err != nil {
+			return fmt.Errorf("insert operation failed: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit stop transaction failed: %w", err)
 	}
 
 	return nil

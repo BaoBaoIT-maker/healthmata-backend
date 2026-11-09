@@ -275,6 +275,52 @@ func (m *mockMedicationRepository) UpdateScheduleTx(
 	return nil
 }
 
+func (m *mockMedicationRepository) StopScheduleTx(
+	ctx context.Context,
+	op *model.Operation,
+	scheduleID, profileID string,
+	expectedVersion int,
+	newRev *model.ScheduleRevision,
+	effectiveAt time.Time,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sched, ok := m.schedules[scheduleID]
+	if !ok || sched.ProfileID != profileID {
+		return mederrors.ErrScheduleNotFound
+	}
+	if sched.Status != model.ScheduleStatusActive {
+		return mederrors.ErrResourceStateConflict
+	}
+	if sched.CurrentVersion != expectedVersion {
+		return mederrors.ErrVersionConflict
+	}
+
+	sched.Status = model.ScheduleStatusStopped
+	sched.CurrentVersion = sched.CurrentVersion + 1
+	sched.UpdatedAt = effectiveAt
+	m.revisions[newRev.ID] = newRev
+
+	// Retain occurrences <= effectiveAt or status != PENDING
+	var keptOccurrences []model.DoseOccurrence
+	for _, occ := range m.occurrences {
+		if occ.ScheduleID == scheduleID && occ.ProfileID == profileID {
+			if occ.ScheduledAt.After(effectiveAt) && occ.Status == model.OccurrenceStatusPending {
+				continue // Discard future unrecorded occurrences
+			}
+		}
+		keptOccurrences = append(keptOccurrences, occ)
+	}
+	m.occurrences = keptOccurrences
+
+	if op != nil {
+		key := op.ActorAccountID + ":" + op.ID
+		m.operations[key] = op
+	}
+	return nil
+}
+
 func setupTestServer(repo repository.MedicationRepository) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -1940,5 +1986,515 @@ func TestListSchedules_InvalidPaginationParams(t *testing.T) {
 		if w.Code != http.StatusUnprocessableEntity {
 			t.Errorf("query %s: expected 422 Unprocessable Entity, got %d: %s", q, w.Code, w.Body.String())
 		}
+	}
+}
+
+// Tests for Flow 02: Stop Medication Schedule (POST /v1/profiles/:profileId/medication-schedules/:scheduleId/stop)
+
+func TestStopSchedule_HappyPath(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "11111111-1111-1111-1111-111111111111"
+	userID := "usr-owner-stop-1"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, err := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-create-stop-1", dto.CreateScheduleRequest{
+		MedicationName: "Metformin 500mg",
+		Instructions:   "Take with meal",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to create schedule: %v", err)
+	}
+
+	stopBody, _ := json.Marshal(dto.StopScheduleRequest{
+		ExpectedVersion: 1,
+	})
+
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+	req.Header.Set("Idempotency-Key", "idemp-stop-key-1")
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool                     `json:"success"`
+		Message string                   `json:"message"`
+		Data    dto.StopScheduleResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to unmarshal stop response: %v", err)
+	}
+
+	if resp.Message != "MEDICATION_SCHEDULE_STOPPED" {
+		t.Errorf("expected message MEDICATION_SCHEDULE_STOPPED, got %s", resp.Message)
+	}
+	if resp.Data.Status != "STOPPED" {
+		t.Errorf("expected status STOPPED, got %s", resp.Data.Status)
+	}
+	if resp.Data.Version != 2 {
+		t.Errorf("expected version 2, got %d", resp.Data.Version)
+	}
+	if resp.Data.ReminderStatus == nil || resp.Data.ReminderStatus.Enabled {
+		t.Errorf("expected reminder_status.enabled to be false, got %+v", resp.Data.ReminderStatus)
+	}
+
+	// Verify Detail endpoint reflects STOPPED state
+	detail, err := svc.GetScheduleDetail(context.Background(), userID, profileID, created.ScheduleID)
+	if err != nil {
+		t.Fatalf("GetScheduleDetail failed: %v", err)
+	}
+	if detail.Status != "STOPPED" {
+		t.Errorf("expected detail status STOPPED, got %s", detail.Status)
+	}
+	if detail.Version != 2 {
+		t.Errorf("expected detail version 2, got %d", detail.Version)
+	}
+}
+
+func TestStopSchedule_Idempotency_SamePayload(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "22222222-2222-2222-2222-222222222222"
+	userID := "usr-owner-stop-idemp"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-stop-init", dto.CreateScheduleRequest{
+		MedicationName: "Paracetamol 500mg",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	stopBody, _ := json.Marshal(dto.StopScheduleRequest{
+		ExpectedVersion: 1,
+	})
+
+	idempKey := "idemp-stop-key-replay"
+
+	// First stop request
+	req1 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Test-User-ID", userID)
+	req1.Header.Set("Idempotency-Key", idempKey)
+
+	w1 := httptest.NewRecorder()
+	router.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first stop request failed: %d: %s", w1.Code, w1.Body.String())
+	}
+
+	// Replay exact same request with same idempotency key
+	req2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Test-User-ID", userID)
+	req2.Header.Set("Idempotency-Key", idempKey)
+
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("replay stop request failed: %d: %s", w2.Code, w2.Body.String())
+	}
+
+	var resp1, resp2 struct {
+		Data dto.StopScheduleResponse `json:"data"`
+	}
+	_ = json.Unmarshal(w1.Body.Bytes(), &resp1)
+	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
+
+	if resp2.Data.Version != resp1.Data.Version {
+		t.Errorf("expected version to remain %d on replay, got %d", resp1.Data.Version, resp2.Data.Version)
+	}
+	if resp2.Data.OperationID != resp1.Data.OperationID {
+		t.Errorf("expected operation_id %s, got %s", resp1.Data.OperationID, resp2.Data.OperationID)
+	}
+}
+
+func TestStopSchedule_Idempotency_KeyReused_DiffPayload(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "33333333-3333-3333-3333-333333333333"
+	userID := "usr-owner-stop-diff"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-stop-diff-init", dto.CreateScheduleRequest{
+		MedicationName: "Ibuprofen 400mg",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	idempKey := "idemp-stop-reused-key"
+
+	// First stop call
+	body1, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 1})
+	req1 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(body1))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Test-User-ID", userID)
+	req1.Header.Set("Idempotency-Key", idempKey)
+
+	w1 := httptest.NewRecorder()
+	router.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first stop failed: %d", w1.Code)
+	}
+
+	// Reused key with different payload (e.g. stopped_at specified)
+	stoppedAt := "2026-11-10T12:00:00Z"
+	body2, _ := json.Marshal(dto.StopScheduleRequest{
+		ExpectedVersion: 1,
+		StoppedAt:       &stoppedAt,
+	})
+	req2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(body2))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Test-User-ID", userID)
+	req2.Header.Set("Idempotency-Key", idempKey)
+
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req2)
+
+	if w2.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on reused key with diff payload, got %d: %s", w2.Code, w2.Body.String())
+	}
+}
+
+func TestStopSchedule_VersionConflict(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "44444444-4444-4444-4444-444444444444"
+	userID := "usr-owner-stop-ver"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-stop-ver-init", dto.CreateScheduleRequest{
+		MedicationName: "Aspirin 81mg",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	// Stale expected_version (e.g. 99 instead of 1)
+	stopBody, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 99})
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for stale expected_version, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStopSchedule_AlreadyStopped_Conflict(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "55555555-5555-5555-5555-555555555555"
+	userID := "usr-owner-stop-twice"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-stop-twice-init", dto.CreateScheduleRequest{
+		MedicationName: "Atorvastatin 20mg",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"20:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	// Stop the schedule successfully (version becomes 2)
+	stopBody1, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 1})
+	req1 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody1))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Test-User-ID", userID)
+	req1.Header.Set("Idempotency-Key", "key-first-stop")
+
+	w1 := httptest.NewRecorder()
+	router.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected first stop to succeed, got %d", w1.Code)
+	}
+
+	// Attempt to stop the already stopped schedule with new expected_version = 2 and new key
+	stopBody2, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 2})
+	req2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody2))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Test-User-ID", userID)
+	req2.Header.Set("Idempotency-Key", "key-second-stop")
+
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req2)
+
+	if w2.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when stopping an already STOPPED schedule, got %d: %s", w2.Code, w2.Body.String())
+	}
+}
+
+func TestStopSchedule_PreservesHistoricalOccurrences(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "66666666-6666-6666-6666-666666666666"
+	userID := "usr-owner-stop-history"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-stop-hist-init", dto.CreateScheduleRequest{
+		MedicationName: "Losartan 50mg",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	// Manually mark one past dose occurrence as TAKEN
+	repo.mu.Lock()
+	for i := range repo.occurrences {
+		if repo.occurrences[i].ScheduleID == created.ScheduleID {
+			repo.occurrences[i].Status = model.OccurrenceStatusTaken
+			repo.occurrences[i].ScheduledAt = time.Now().UTC().Add(-24 * time.Hour)
+			break
+		}
+	}
+	repo.mu.Unlock()
+
+	// Stop schedule
+	stopBody, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 1})
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Verify that the historical TAKEN occurrence is still in DB and intact
+	repo.mu.RLock()
+	var foundTaken bool
+	var foundFuturePending bool
+	now := time.Now().UTC()
+	for _, occ := range repo.occurrences {
+		if occ.ScheduleID == created.ScheduleID {
+			if occ.Status == model.OccurrenceStatusTaken {
+				foundTaken = true
+			}
+			if occ.Status == model.OccurrenceStatusPending && occ.ScheduledAt.After(now) {
+				foundFuturePending = true
+			}
+		}
+	}
+	repo.mu.RUnlock()
+
+	if !foundTaken {
+		t.Fatalf("historical TAKEN occurrence was unexpectedly deleted!")
+	}
+	if foundFuturePending {
+		t.Fatalf("future PENDING occurrences were NOT cleaned up after stop!")
+	}
+}
+
+func TestStopSchedule_AccessDenied(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "77777777-7777-7777-7777-777777777777"
+	ownerID := "usr-real-owner-stop"
+	attackerID := "usr-attacker-stop"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: ownerID,
+		DisplayName:    "Victim Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), ownerID, profileID, "idemp-stop-auth-init", dto.CreateScheduleRequest{
+		MedicationName: "Target Med",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	stopBody, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 1})
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(stopBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", attackerID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStopSchedule_NotFound(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "88888888-8888-8888-8888-888888888888"
+	userID := "usr-owner-stop-notfound"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	stopBody, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 1})
+	// Non-existent schedule
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/00000000-0000-0000-0000-000000000000/stop", profileID), bytes.NewReader(stopBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 Not Found, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStopSchedule_MissingAuth(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	stopBody, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 1})
+	req := httptest.NewRequest(http.MethodPost, "/profiles/11111111-1111-1111-1111-111111111111/medication-schedules/22222222-2222-2222-2222-222222222222/stop", bytes.NewReader(stopBody))
+	req.Header.Set("Content-Type", "application/json")
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStopSchedule_ValidationErrors(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "99999999-9999-9999-9999-999999999999"
+	userID := "usr-owner-stop-val"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	created, _ := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-stop-val-init", dto.CreateScheduleRequest{
+		MedicationName: "Test Med",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+
+	// Case 1: expected_version <= 0
+	bodyZeroVer, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 0})
+	req1 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(bodyZeroVer))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Test-User-ID", userID)
+	w1 := httptest.NewRecorder()
+	router.ServeHTTP(w1, req1)
+
+	if w1.Code != http.StatusUnprocessableEntity {
+		t.Errorf("expected 422 for expected_version=0, got %d", w1.Code)
+	}
+
+	// Case 2: malformed stopped_at timestamp
+	badTime := "not-a-timestamp"
+	bodyBadTime, _ := json.Marshal(dto.StopScheduleRequest{ExpectedVersion: 1, StoppedAt: &badTime})
+	req2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/profiles/%s/medication-schedules/%s/stop", profileID, created.ScheduleID), bytes.NewReader(bodyBadTime))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Test-User-ID", userID)
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req2)
+
+	if w2.Code != http.StatusUnprocessableEntity {
+		t.Errorf("expected 422 for bad stopped_at, got %d", w2.Code)
 	}
 }

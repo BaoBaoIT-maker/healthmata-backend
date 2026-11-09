@@ -448,6 +448,158 @@ func TestPostgreSQL_ListMedicationSchedules_Integration(t *testing.T) {
 	}
 }
 
+// TestPostgreSQL_StopMedicationSchedule_Integration verifies stopping a medication schedule on PostgreSQL.
+func TestPostgreSQL_StopMedicationSchedule_Integration(t *testing.T) {
+	_ = godotenv.Load("../../.env")
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set; skipping live PostgreSQL integration test")
+	}
+
+	db, err := sql.Open("pgx", dbURL)
+	if err != nil {
+		t.Fatalf("failed to connect to postgres: %v", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		t.Skipf("PostgreSQL not reachable: %v; skipping", err)
+	}
+
+	// 1. Create an isolated schema and run all migrations up
+	schemaName := fmt.Sprintf("test_med_stop_%d", time.Now().UnixNano())
+	if _, err := db.ExecContext(ctx, "CREATE SCHEMA "+schemaName); err != nil {
+		t.Fatalf("create isolated schema failed: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schemaName+" CASCADE")
+	}()
+
+	scopedURL, err := withSearchPath(dbURL, schemaName)
+	if err != nil {
+		t.Fatalf("build scoped URL failed: %v", err)
+	}
+
+	if err := migrations.RunUp(scopedURL); err != nil {
+		t.Fatalf("migrations RunUp failed on schema %s: %v", schemaName, err)
+	}
+
+	scopedDB, err := sql.Open("pgx", scopedURL)
+	if err != nil {
+		t.Fatalf("open scoped db failed: %v", err)
+	}
+	defer scopedDB.Close()
+
+	// 2. Setup test user and test profile
+	userID := "c1111111-1111-1111-1111-111111111111"
+	_, err = scopedDB.ExecContext(ctx, `
+		INSERT INTO users (id, email, status, first_setup_completed, created_at, updated_at)
+		VALUES ($1::uuid, 'stop_integ@example.com', 'active', true, NOW(), NOW())
+	`, userID)
+	if err != nil {
+		t.Fatalf("failed to insert test user: %v", err)
+	}
+
+	profileID := "d2222222-2222-2222-2222-222222222222"
+	_, err = scopedDB.ExecContext(ctx, `
+		INSERT INTO profiles (id, owner_account_id, display_name, timezone, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, 'Integration Stop Patient', 'Asia/Ho_Chi_Minh', NOW(), NOW())
+	`, profileID, userID)
+	if err != nil {
+		t.Fatalf("failed to insert test profile: %v", err)
+	}
+
+	repo := repository.NewMedicationRepository(scopedDB)
+	svc := service.NewMedicationService(repo)
+
+	// 3. Create active schedule
+	createResp, err := svc.CreateSchedule(ctx, userID, profileID, "idemp-stop-integ-create", dto.CreateScheduleRequest{
+		MedicationName: "Metoprolol 50mg",
+		Instructions:   "Take with breakfast",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule failed: %v", err)
+	}
+
+	// 4. Manually mark one occurrence TAKEN in past to test history preservation
+	_, err = scopedDB.ExecContext(ctx, `
+		UPDATE dose_occurrences 
+		SET status = 'TAKEN', scheduled_at = NOW() - INTERVAL '1 day'
+		WHERE id = (SELECT id FROM dose_occurrences WHERE schedule_id = $1 LIMIT 1)
+	`, createResp.ScheduleID)
+	if err != nil {
+		t.Fatalf("failed to mock TAKEN occurrence: %v", err)
+	}
+
+	// 5. Call StopSchedule on PostgreSQL
+	stopKey := "idemp-stop-integ-key-1"
+	stopResp, err := svc.StopSchedule(ctx, userID, profileID, createResp.ScheduleID, stopKey, dto.StopScheduleRequest{
+		ExpectedVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("StopSchedule failed: %v", err)
+	}
+
+	if stopResp.Status != "STOPPED" || stopResp.Version != 2 {
+		t.Fatalf("expected status STOPPED and version 2, got status %s, version %d", stopResp.Status, stopResp.Version)
+	}
+	if stopResp.ReminderStatus == nil || stopResp.ReminderStatus.Enabled {
+		t.Fatalf("expected reminder_status to be disabled, got %+v", stopResp.ReminderStatus)
+	}
+
+	// 6. Verify detail reflection via GetScheduleDetail
+	detail, err := svc.GetScheduleDetail(ctx, userID, profileID, createResp.ScheduleID)
+	if err != nil {
+		t.Fatalf("GetScheduleDetail after stop failed: %v", err)
+	}
+	if detail.Status != "STOPPED" || detail.Version != 2 {
+		t.Fatalf("expected detail STOPPED version 2, got %s v%d", detail.Status, detail.Version)
+	}
+
+	// 7. Verify Historical TAKEN occurrence is preserved and future PENDING occurrences are cleared
+	var takenCount, futurePendingCount int
+	err = scopedDB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM dose_occurrences WHERE schedule_id = $1 AND status = 'TAKEN'
+	`, createResp.ScheduleID).Scan(&takenCount)
+	if err != nil || takenCount != 1 {
+		t.Fatalf("expected 1 preserved TAKEN occurrence, got %d, err: %v", takenCount, err)
+	}
+
+	err = scopedDB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM dose_occurrences WHERE schedule_id = $1 AND status = 'PENDING' AND scheduled_at > NOW()
+	`, createResp.ScheduleID).Scan(&futurePendingCount)
+	if err != nil || futurePendingCount != 0 {
+		t.Fatalf("expected 0 future PENDING occurrences after stop, got %d, err: %v", futurePendingCount, err)
+	}
+
+	// 8. Test Idempotency Retry on live PostgreSQL
+	retryStopResp, err := svc.StopSchedule(ctx, userID, profileID, createResp.ScheduleID, stopKey, dto.StopScheduleRequest{
+		ExpectedVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("StopSchedule retry failed: %v", err)
+	}
+	if retryStopResp.Version != 2 || retryStopResp.Status != "STOPPED" {
+		t.Fatalf("expected idempotent response to remain version 2, got %+v", retryStopResp)
+	}
+
+	// 9. Test conflict when stopping an already stopped schedule with new key
+	_, err = svc.StopSchedule(ctx, userID, profileID, createResp.ScheduleID, "new-stop-key-conflict", dto.StopScheduleRequest{
+		ExpectedVersion: 2,
+	})
+	if !errors.Is(err, mederrors.ErrResourceStateConflict) {
+		t.Fatalf("expected ErrResourceStateConflict when stopping stopped schedule, got %v", err)
+	}
+}
+
 func withSearchPath(rawURL, schema string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
