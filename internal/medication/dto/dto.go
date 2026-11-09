@@ -79,3 +79,18 @@ type UpdateScheduleResponse struct {
 	ReminderStatus   *ReminderStatus `json:"reminder_status,omitempty"`
 	OccurrencesCount int             `json:"occurrences_count,omitempty"`
 }
+
+// PaginationMeta encapsulates metadata about paginated collection results.
+type PaginationMeta struct {
+	Page       int  `json:"page"`
+	Limit      int  `json:"limit"`
+	TotalItems int  `json:"total_items"`
+	TotalPages int  `json:"total_pages"`
+	HasMore    bool `json:"has_more"`
+}
+
+// ListSchedulesResponse represents the paginated response payload for GET /v1/profiles/{profileId}/medication-schedules.
+type ListSchedulesResponse struct {
+	Items      []ScheduleDetailResponse `json:"items"`
+	Pagination PaginationMeta           `json:"pagination"`
+}

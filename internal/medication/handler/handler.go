@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,8 +17,14 @@ const (
 	ParamProfileID       = "profileId"
 	ParamScheduleID      = "scheduleId"
 	ContextKeyUserID     = "userID"
+	QueryParamPage       = "page"
+	QueryParamLimit      = "limit"
+	QueryParamStatus     = "status"
+	ErrMsgInvalidPage    = "page must be a positive integer"
+	ErrMsgInvalidLimit   = "limit must be a positive integer"
 	MsgScheduleCreated   = "MEDICATION_SCHEDULE_CREATED"
 	MsgScheduleFound     = "MEDICATION_SCHEDULE_FOUND"
+	MsgSchedulesFound    = "MEDICATION_SCHEDULES_FOUND"
 	MsgScheduleUpdated   = "MEDICATION_SCHEDULE_UPDATED"
 )
 
@@ -80,6 +87,76 @@ func (h *MedicationHandler) CreateSchedule(c *gin.Context) {
 	}
 
 	response.Success(c, http.StatusCreated, MsgScheduleCreated, result)
+}
+
+// ListSchedules handles GET /v1/profiles/:profileId/medication-schedules
+func (h *MedicationHandler) ListSchedules(c *gin.Context) {
+	actorAccountID := c.GetString(ContextKeyUserID)
+	if actorAccountID == "" {
+		response.Error(
+			c,
+			http.StatusUnauthorized,
+			string(mederrors.AUTH_REQUIRED),
+			mederrors.MsgFor(mederrors.AUTH_REQUIRED),
+		)
+		return
+	}
+
+	profileID := c.Param(ParamProfileID)
+	if profileID == "" {
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			string(mederrors.VALIDATION_FAILED),
+			mederrors.MsgFor(mederrors.VALIDATION_FAILED),
+		)
+		return
+	}
+
+	page := service.DefaultPaginationPage
+	if pageStr := c.Query(QueryParamPage); pageStr != "" {
+		p, err := strconv.Atoi(pageStr)
+		if err != nil || p < 1 {
+			response.Error(
+				c,
+				http.StatusUnprocessableEntity,
+				string(mederrors.VALIDATION_FAILED),
+				ErrMsgInvalidPage,
+			)
+			return
+		}
+		page = p
+	}
+
+	limit := service.DefaultPaginationLimit
+	if limitStr := c.Query(QueryParamLimit); limitStr != "" {
+		l, err := strconv.Atoi(limitStr)
+		if err != nil || l < 1 {
+			response.Error(
+				c,
+				http.StatusUnprocessableEntity,
+				string(mederrors.VALIDATION_FAILED),
+				ErrMsgInvalidLimit,
+			)
+			return
+		}
+		limit = l
+	}
+
+	statusFilter := c.Query(QueryParamStatus)
+
+	result, err := h.svc.ListSchedules(c.Request.Context(), actorAccountID, profileID, page, limit, statusFilter)
+	if err != nil {
+		code, status := mederrors.FromError(err)
+		msg := err.Error()
+		if code == mederrors.INTERNAL_ERROR {
+			msg = mederrors.MsgFor(mederrors.INTERNAL_ERROR)
+		}
+		response.Error(c, status, string(code), msg)
+		return
+	}
+
+	response.Success(c, http.StatusOK, MsgSchedulesFound, result)
 }
 
 // GetSchedule handles GET /v1/profiles/:profileId/medication-schedules/:scheduleId

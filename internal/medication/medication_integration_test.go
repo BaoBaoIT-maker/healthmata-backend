@@ -281,6 +281,173 @@ func TestPostgreSQL_MedicationSchedule_Integration(t *testing.T) {
 	}
 }
 
+// TestPostgreSQL_ListMedicationSchedules_Integration verifies listing medication schedules against live PostgreSQL.
+func TestPostgreSQL_ListMedicationSchedules_Integration(t *testing.T) {
+	_ = godotenv.Load("../../.env")
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set; skipping live PostgreSQL integration test")
+	}
+
+	db, err := sql.Open("pgx", dbURL)
+	if err != nil {
+		t.Fatalf("failed to connect to postgres: %v", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		t.Skipf("PostgreSQL not reachable: %v; skipping", err)
+	}
+
+	// 1. Create an isolated schema and run all migrations up
+	schemaName := fmt.Sprintf("test_med_list_%d", time.Now().UnixNano())
+	if _, err := db.ExecContext(ctx, "CREATE SCHEMA "+schemaName); err != nil {
+		t.Fatalf("create isolated schema failed: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schemaName+" CASCADE")
+	}()
+
+	scopedURL, err := withSearchPath(dbURL, schemaName)
+	if err != nil {
+		t.Fatalf("build scoped URL failed: %v", err)
+	}
+
+	if err := migrations.RunUp(scopedURL); err != nil {
+		t.Fatalf("migrations RunUp failed on schema %s: %v", schemaName, err)
+	}
+
+	scopedDB, err := sql.Open("pgx", scopedURL)
+	if err != nil {
+		t.Fatalf("open scoped db failed: %v", err)
+	}
+	defer scopedDB.Close()
+
+	// 2. Setup test user and test profile
+	userID := "c1111111-1111-1111-1111-111111111111"
+	_, err = scopedDB.ExecContext(ctx, `
+		INSERT INTO users (id, email, status, first_setup_completed, created_at, updated_at)
+		VALUES ($1::uuid, 'list_integ@example.com', 'active', true, NOW(), NOW())
+	`, userID)
+	if err != nil {
+		t.Fatalf("failed to insert test user: %v", err)
+	}
+
+	profileID := "d2222222-2222-2222-2222-222222222222"
+	_, err = scopedDB.ExecContext(ctx, `
+		INSERT INTO profiles (id, owner_account_id, display_name, timezone, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, 'Integration List Patient', 'Asia/Ho_Chi_Minh', NOW(), NOW())
+	`, profileID, userID)
+	if err != nil {
+		t.Fatalf("failed to insert test profile: %v", err)
+	}
+
+	repo := repository.NewMedicationRepository(scopedDB)
+	svc := service.NewMedicationService(repo)
+
+	// 3. Create 3 schedules
+	for i := 1; i <= 3; i++ {
+		_, err := svc.CreateSchedule(ctx, userID, profileID, fmt.Sprintf("idemp-integ-list-%d", i), dto.CreateScheduleRequest{
+			MedicationName: fmt.Sprintf("Integ Med %d", i),
+			Instructions:   fmt.Sprintf("Instruction %d", i),
+			Recurrence: dto.RecurrenceRule{
+				Type:       "DAILY",
+				LocalTimes: []string{"08:00"},
+				StartDate:  "2026-11-10",
+			},
+		})
+		if err != nil {
+			t.Fatalf("failed to create schedule %d: %v", i, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 4. Test default listing (page=1, limit=20)
+	listResp, err := svc.ListSchedules(ctx, userID, profileID, 1, 20, "")
+	if err != nil {
+		t.Fatalf("svc.ListSchedules default failed: %v", err)
+	}
+	if len(listResp.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(listResp.Items))
+	}
+	if listResp.Pagination.TotalItems != 3 || listResp.Pagination.TotalPages != 1 || listResp.Pagination.HasMore {
+		t.Fatalf("unexpected pagination meta: %+v", listResp.Pagination)
+	}
+	// Verify descending order
+	if listResp.Items[0].MedicationName != "Integ Med 3" {
+		t.Errorf("expected newest item first ('Integ Med 3'), got '%s'", listResp.Items[0].MedicationName)
+	}
+
+	// 5. Test pagination (page=1, limit=2)
+	p1Resp, err := svc.ListSchedules(ctx, userID, profileID, 1, 2, "")
+	if err != nil {
+		t.Fatalf("svc.ListSchedules page 1 failed: %v", err)
+	}
+	if len(p1Resp.Items) != 2 || !p1Resp.Pagination.HasMore || p1Resp.Pagination.TotalPages != 2 {
+		t.Fatalf("unexpected page 1 response: %+v", p1Resp.Pagination)
+	}
+
+	// Page 2, limit 2
+	p2Resp, err := svc.ListSchedules(ctx, userID, profileID, 2, 2, "")
+	if err != nil {
+		t.Fatalf("svc.ListSchedules page 2 failed: %v", err)
+	}
+	if len(p2Resp.Items) != 1 || p2Resp.Pagination.HasMore {
+		t.Fatalf("unexpected page 2 response: %+v", p2Resp.Pagination)
+	}
+
+	// 6. Test status filter
+	// Mark schedule 1 STOPPED
+	err = repo.UpdateScheduleStatus(ctx, listResp.Items[2].ScheduleID, model.ScheduleStatusStopped)
+	if err != nil {
+		t.Fatalf("update status failed: %v", err)
+	}
+
+	activeResp, err := svc.ListSchedules(ctx, userID, profileID, 1, 10, "ACTIVE")
+	if err != nil {
+		t.Fatalf("list ACTIVE failed: %v", err)
+	}
+	if len(activeResp.Items) != 2 || activeResp.Pagination.TotalItems != 2 {
+		t.Fatalf("expected 2 ACTIVE items, got %d", len(activeResp.Items))
+	}
+
+	stoppedResp, err := svc.ListSchedules(ctx, userID, profileID, 1, 10, "STOPPED")
+	if err != nil {
+		t.Fatalf("list STOPPED failed: %v", err)
+	}
+	if len(stoppedResp.Items) != 1 || stoppedResp.Pagination.TotalItems != 1 {
+		t.Fatalf("expected 1 STOPPED item, got %d", len(stoppedResp.Items))
+	}
+
+	// 7. Test Empty Profile
+	emptyProfileID := "e3333333-3333-3333-3333-333333333333"
+	_, err = scopedDB.ExecContext(ctx, `
+		INSERT INTO profiles (id, owner_account_id, display_name, timezone, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, 'Empty Profile', 'Asia/Ho_Chi_Minh', NOW(), NOW())
+	`, emptyProfileID, userID)
+	if err != nil {
+		t.Fatalf("failed to insert empty profile: %v", err)
+	}
+
+	emptyResp, err := svc.ListSchedules(ctx, userID, emptyProfileID, 1, 10, "")
+	if err != nil {
+		t.Fatalf("list empty profile failed: %v", err)
+	}
+	if len(emptyResp.Items) != 0 || emptyResp.Pagination.TotalItems != 0 || emptyResp.Pagination.TotalPages != 0 || emptyResp.Pagination.HasMore {
+		t.Fatalf("expected empty result meta, got %+v", emptyResp)
+	}
+
+	// 8. Test Access Denied
+	otherUserID := "f4444444-4444-4444-4444-444444444444"
+	_, err = svc.ListSchedules(ctx, otherUserID, profileID, 1, 10, "")
+	if !errors.Is(err, mederrors.ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied, got %v", err)
+	}
+}
+
 func withSearchPath(rawURL, schema string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {

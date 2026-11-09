@@ -18,11 +18,14 @@ import (
 )
 
 const (
-	MaxPreGenerationDays = 30
-	TimeFormatHM         = "15:04"
-	DateFormatYMD        = "2006-01-02"
-	OccurrenceIDPrefix   = "occ_"
-	OccurrenceHashLength = 24
+	MaxPreGenerationDays   = 30
+	TimeFormatHM           = "15:04"
+	DateFormatYMD          = "2006-01-02"
+	OccurrenceIDPrefix     = "occ_"
+	OccurrenceHashLength   = 24
+	DefaultPaginationPage  = 1
+	DefaultPaginationLimit = 20
+	MaxPaginationLimit     = 100
 )
 
 // MedicationService defines the business logic contract for the medication module.
@@ -40,6 +43,14 @@ type MedicationService interface {
 		profileID string,
 		scheduleID string,
 	) (*dto.ScheduleDetailResponse, error)
+	ListSchedules(
+		ctx context.Context,
+		actorAccountID string,
+		profileID string,
+		page int,
+		limit int,
+		statusFilter string,
+	) (*dto.ListSchedulesResponse, error)
 	UpdateSchedule(
 		ctx context.Context,
 		actorAccountID string,
@@ -186,8 +197,8 @@ func (s *medicationService) CreateSchedule(
 		return nil, fmt.Errorf("%w: failed to generate revision id: %v", mederrors.ErrInternalError, err)
 	}
 
-	nowUTC := time.Now().UTC().Truncate(time.Second)
-	effectiveAt := nowUTC
+	nowUTC := time.Now().UTC()
+	effectiveAt := nowUTC.Truncate(time.Second)
 
 	recRuleBytes, err := json.Marshal(req.Recurrence)
 	if err != nil {
@@ -284,6 +295,73 @@ func (s *medicationService) GetScheduleDetail(
 	}
 
 	return detail, nil
+}
+
+func (s *medicationService) ListSchedules(
+	ctx context.Context,
+	actorAccountID string,
+	profileID string,
+	page int,
+	limit int,
+	statusFilter string,
+) (*dto.ListSchedulesResponse, error) {
+	if actorAccountID == "" {
+		return nil, mederrors.ErrAuthRequired
+	}
+	if strings.TrimSpace(profileID) == "" {
+		return nil, mederrors.ErrValidationFailed
+	}
+
+	// 1. Verify access to target profile (access boundary check)
+	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	if profile.OwnerAccountID != actorAccountID {
+		return nil, mederrors.ErrAccessDenied
+	}
+
+	// 2. Validate & normalize pagination parameters
+	if page < 1 {
+		page = DefaultPaginationPage
+	}
+	if limit < 1 {
+		limit = DefaultPaginationLimit
+	} else if limit > MaxPaginationLimit {
+		limit = MaxPaginationLimit
+	}
+
+	offset := (page - 1) * limit
+
+	// Optional status filter normalization
+	statusFilter = strings.ToUpper(strings.TrimSpace(statusFilter))
+	if statusFilter != "" && statusFilter != model.ScheduleStatusActive && statusFilter != model.ScheduleStatusStopped {
+		return nil, fmt.Errorf("%w: invalid status filter '%s'", mederrors.ErrValidationFailed, statusFilter)
+	}
+
+	// 3. Query repository
+	items, totalItems, err := s.repo.ListSchedulesByProfile(ctx, profileID, statusFilter, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	// 4. Calculate pagination metadata
+	totalPages := 0
+	if totalItems > 0 {
+		totalPages = (totalItems + limit - 1) / limit
+	}
+	hasMore := page < totalPages
+
+	return &dto.ListSchedulesResponse{
+		Items: items,
+		Pagination: dto.PaginationMeta{
+			Page:       page,
+			Limit:      limit,
+			TotalItems: totalItems,
+			TotalPages: totalPages,
+			HasMore:    hasMore,
+		},
+	}, nil
 }
 
 func (s *medicationService) UpdateSchedule(
@@ -433,8 +511,8 @@ func (s *medicationService) UpdateSchedule(
 	}
 
 	// 5. Build New Revision & Pre-generate Future Occurrences
-	nowUTC := time.Now().UTC().Truncate(time.Second)
-	effectiveAt := nowUTC
+	nowUTC := time.Now().UTC()
+	effectiveAt := nowUTC.Truncate(time.Second)
 	newVersion := req.ExpectedVersion + 1
 
 	recRuleBytes, err := json.Marshal(recRule)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -132,6 +133,87 @@ func (m *mockMedicationRepository) FindScheduleDetail(ctx context.Context, profi
 		CreatedAt:      sched.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:      sched.UpdatedAt.UTC().Format(time.RFC3339),
 	}, nil
+}
+
+func (m *mockMedicationRepository) ListSchedulesByProfile(
+	ctx context.Context,
+	profileID string,
+	statusFilter string,
+	offset, limit int,
+) ([]dto.ScheduleDetailResponse, int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if !model.IsValidUUID(profileID) {
+		return nil, 0, mederrors.ErrProfileNotFound
+	}
+
+	var matchingSchedules []*model.MedicationSchedule
+	for _, sched := range m.schedules {
+		if sched.ProfileID == profileID {
+			if statusFilter == "" || sched.Status == statusFilter {
+				matchingSchedules = append(matchingSchedules, sched)
+			}
+		}
+	}
+
+	totalCount := len(matchingSchedules)
+	if totalCount == 0 {
+		return []dto.ScheduleDetailResponse{}, 0, nil
+	}
+
+	sort.Slice(matchingSchedules, func(i, j int) bool {
+		if matchingSchedules[i].CreatedAt.Equal(matchingSchedules[j].CreatedAt) {
+			return matchingSchedules[i].ID > matchingSchedules[j].ID
+		}
+		return matchingSchedules[i].CreatedAt.After(matchingSchedules[j].CreatedAt)
+	})
+
+	if offset >= totalCount {
+		return []dto.ScheduleDetailResponse{}, totalCount, nil
+	}
+	end := offset + limit
+	if end > totalCount {
+		end = totalCount
+	}
+	pagedSchedules := matchingSchedules[offset:end]
+
+	items := make([]dto.ScheduleDetailResponse, 0, len(pagedSchedules))
+	for _, sched := range pagedSchedules {
+		var currentRev *model.ScheduleRevision
+		for _, rev := range m.revisions {
+			if rev.ScheduleID == sched.ID && rev.Version == sched.CurrentVersion {
+				currentRev = rev
+				break
+			}
+		}
+		if currentRev == nil {
+			continue
+		}
+
+		var recRule dto.RecurrenceRule
+		_ = json.Unmarshal(currentRev.RecurrenceRule, &recRule)
+
+		items = append(items, dto.ScheduleDetailResponse{
+			ScheduleID:     sched.ID,
+			ProfileID:      sched.ProfileID,
+			Status:         sched.Status,
+			Version:        sched.CurrentVersion,
+			MedicationName: currentRev.MedicationName,
+			Instructions:   currentRev.Instructions,
+			Recurrence:     recRule,
+			EffectivePeriod: dto.EffectivePeriod{
+				StartDate: recRule.StartDate,
+				EndDate:   recRule.EndDate,
+			},
+			Timezone:    currentRev.Timezone,
+			EffectiveAt: currentRev.EffectiveAt.UTC().Format(time.RFC3339),
+			CreatedAt:   sched.CreatedAt.UTC().Format(time.RFC3339),
+			UpdatedAt:   sched.UpdatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+
+	return items, totalCount, nil
 }
 
 func (m *mockMedicationRepository) UpdateScheduleStatus(ctx context.Context, scheduleID, status string) error {
@@ -1445,5 +1527,418 @@ func TestUpdateSchedule_PreservesHistoricalOccurrences(t *testing.T) {
 
 	if !foundTaken {
 		t.Fatalf("historical TAKEN occurrence was unexpectedly deleted or modified!")
+	}
+}
+
+// Tests for Flow 02: List Medication Schedules for a Profile (GET /v1/profiles/:profileId/medication-schedules)
+
+func TestListSchedules_HappyPath_MultiItems(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "11111111-1111-1111-1111-111111111111"
+	userID := "usr-owner-list-1"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Patient",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+
+	// Create 3 schedules
+	for i := 1; i <= 3; i++ {
+		_, err := svc.CreateSchedule(context.Background(), userID, profileID, fmt.Sprintf("idemp-list-%d", i), dto.CreateScheduleRequest{
+			MedicationName: fmt.Sprintf("Medication %d", i),
+			Instructions:   fmt.Sprintf("Instruction %d", i),
+			Recurrence: dto.RecurrenceRule{
+				Type:       "DAILY",
+				LocalTimes: []string{"08:00"},
+				StartDate:  "2026-11-10",
+			},
+		})
+		if err != nil {
+			t.Fatalf("failed to create schedule %d: %v", i, err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules", profileID), nil)
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items      []dto.ScheduleDetailResponse `json:"items"`
+			Pagination dto.PaginationMeta           `json:"pagination"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+
+	if len(resp.Data.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(resp.Data.Items))
+	}
+	if resp.Data.Pagination.TotalItems != 3 {
+		t.Errorf("expected TotalItems 3, got %d", resp.Data.Pagination.TotalItems)
+	}
+	if resp.Data.Pagination.Page != 1 {
+		t.Errorf("expected Page 1, got %d", resp.Data.Pagination.Page)
+	}
+	if resp.Data.Pagination.TotalPages != 1 {
+		t.Errorf("expected TotalPages 1, got %d", resp.Data.Pagination.TotalPages)
+	}
+	if resp.Data.Pagination.HasMore {
+		t.Errorf("expected HasMore false, got true")
+	}
+
+	item := resp.Data.Items[0]
+	if item.MedicationName != "Medication 3" {
+		t.Errorf("expected newest item first ('Medication 3'), got '%s'", item.MedicationName)
+	}
+	if item.Status != "ACTIVE" {
+		t.Errorf("expected status ACTIVE, got %s", item.Status)
+	}
+	if item.Version != 1 {
+		t.Errorf("expected version 1, got %d", item.Version)
+	}
+	if item.EffectivePeriod.StartDate != "2026-11-10" {
+		t.Errorf("expected effective_period.start_date '2026-11-10', got %s", item.EffectivePeriod.StartDate)
+	}
+}
+
+func TestListSchedules_EmptyResult(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "22222222-2222-2222-2222-222222222222"
+	userID := "usr-owner-empty"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Empty Schedule Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules", profileID), nil)
+	req.Header.Set("X-Test-User-ID", userID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items      []dto.ScheduleDetailResponse `json:"items"`
+			Pagination dto.PaginationMeta           `json:"pagination"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+
+	if resp.Data.Items == nil {
+		t.Fatalf("expected empty non-nil slice, got nil")
+	}
+	if len(resp.Data.Items) != 0 {
+		t.Fatalf("expected 0 items, got %d", len(resp.Data.Items))
+	}
+	if resp.Data.Pagination.TotalItems != 0 {
+		t.Errorf("expected TotalItems 0, got %d", resp.Data.Pagination.TotalItems)
+	}
+	if resp.Data.Pagination.TotalPages != 0 {
+		t.Errorf("expected TotalPages 0, got %d", resp.Data.Pagination.TotalPages)
+	}
+	if resp.Data.Pagination.HasMore {
+		t.Errorf("expected HasMore false, got true")
+	}
+}
+
+func TestListSchedules_Pagination(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "33333333-3333-3333-3333-333333333333"
+	userID := "usr-owner-page"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Paged Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	for i := 1; i <= 5; i++ {
+		_, _ = svc.CreateSchedule(context.Background(), userID, profileID, fmt.Sprintf("idemp-page-%d", i), dto.CreateScheduleRequest{
+			MedicationName: fmt.Sprintf("PageMed %d", i),
+			Recurrence: dto.RecurrenceRule{
+				Type:       "DAILY",
+				LocalTimes: []string{"09:00"},
+				StartDate:  "2026-11-10",
+			},
+		})
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	type pageCheck struct {
+		page        int
+		limit       int
+		expectItems int
+		expectTotal int
+		expectPages int
+		expectMore  bool
+	}
+
+	checks := []pageCheck{
+		{page: 1, limit: 2, expectItems: 2, expectTotal: 5, expectPages: 3, expectMore: true},
+		{page: 2, limit: 2, expectItems: 2, expectTotal: 5, expectPages: 3, expectMore: true},
+		{page: 3, limit: 2, expectItems: 1, expectTotal: 5, expectPages: 3, expectMore: false},
+		{page: 4, limit: 2, expectItems: 0, expectTotal: 5, expectPages: 3, expectMore: false},
+	}
+
+	for _, tc := range checks {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules?page=%d&limit=%d", profileID, tc.page, tc.limit), nil)
+		req.Header.Set("X-Test-User-ID", userID)
+
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("page %d: expected 200, got %d", tc.page, w.Code)
+		}
+
+		var resp struct {
+			Data struct {
+				Items      []dto.ScheduleDetailResponse `json:"items"`
+				Pagination dto.PaginationMeta           `json:"pagination"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+
+		if len(resp.Data.Items) != tc.expectItems {
+			t.Errorf("page %d: expected %d items, got %d", tc.page, tc.expectItems, len(resp.Data.Items))
+		}
+		if resp.Data.Pagination.TotalItems != tc.expectTotal {
+			t.Errorf("page %d: expected TotalItems %d, got %d", tc.page, tc.expectTotal, resp.Data.Pagination.TotalItems)
+		}
+		if resp.Data.Pagination.TotalPages != tc.expectPages {
+			t.Errorf("page %d: expected TotalPages %d, got %d", tc.page, tc.expectPages, resp.Data.Pagination.TotalPages)
+		}
+		if resp.Data.Pagination.HasMore != tc.expectMore {
+			t.Errorf("page %d: expected HasMore %v, got %v", tc.page, tc.expectMore, resp.Data.Pagination.HasMore)
+		}
+	}
+}
+
+func TestListSchedules_StatusFilter(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "44444444-4444-4444-4444-444444444444"
+	userID := "usr-owner-filter"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Filter Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	svc := service.NewMedicationService(repo)
+	res1, _ := svc.CreateSchedule(context.Background(), userID, profileID, "idemp-filter-1", dto.CreateScheduleRequest{
+		MedicationName: "Active Med 1",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"08:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+	_, _ = svc.CreateSchedule(context.Background(), userID, profileID, "idemp-filter-2", dto.CreateScheduleRequest{
+		MedicationName: "Active Med 2",
+		Recurrence: dto.RecurrenceRule{
+			Type:       "DAILY",
+			LocalTimes: []string{"12:00"},
+			StartDate:  "2026-11-10",
+		},
+	})
+	_ = repo.UpdateScheduleStatus(context.Background(), res1.ScheduleID, model.ScheduleStatusStopped)
+
+	// Filter ACTIVE
+	reqActive := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules?status=ACTIVE", profileID), nil)
+	reqActive.Header.Set("X-Test-User-ID", userID)
+	wActive := httptest.NewRecorder()
+	router.ServeHTTP(wActive, reqActive)
+
+	if wActive.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", wActive.Code)
+	}
+	var respActive struct {
+		Data struct {
+			Items []dto.ScheduleDetailResponse `json:"items"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wActive.Body.Bytes(), &respActive)
+	if len(respActive.Data.Items) != 1 {
+		t.Fatalf("expected 1 active item, got %d", len(respActive.Data.Items))
+	}
+	if respActive.Data.Items[0].MedicationName != "Active Med 2" {
+		t.Errorf("expected 'Active Med 2', got '%s'", respActive.Data.Items[0].MedicationName)
+	}
+
+	// Filter STOPPED
+	reqStopped := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules?status=STOPPED", profileID), nil)
+	reqStopped.Header.Set("X-Test-User-ID", userID)
+	wStopped := httptest.NewRecorder()
+	router.ServeHTTP(wStopped, reqStopped)
+
+	if wStopped.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", wStopped.Code)
+	}
+	var respStopped struct {
+		Data struct {
+			Items []dto.ScheduleDetailResponse `json:"items"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wStopped.Body.Bytes(), &respStopped)
+	if len(respStopped.Data.Items) != 1 {
+		t.Fatalf("expected 1 stopped item, got %d", len(respStopped.Data.Items))
+	}
+	if respStopped.Data.Items[0].MedicationName != "Active Med 1" {
+		t.Errorf("expected 'Active Med 1', got '%s'", respStopped.Data.Items[0].MedicationName)
+	}
+
+	// Filter INVALID
+	reqInvalid := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules?status=INVALID_STATUS", profileID), nil)
+	reqInvalid.Header.Set("X-Test-User-ID", userID)
+	wInvalid := httptest.NewRecorder()
+	router.ServeHTTP(wInvalid, reqInvalid)
+
+	if wInvalid.Code != http.StatusUnprocessableEntity {
+		t.Errorf("expected 422 for invalid status filter, got %d", wInvalid.Code)
+	}
+}
+
+func TestListSchedules_AccessDenied(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "55555555-5555-5555-5555-555555555555"
+	ownerID := "usr-real-owner"
+	attackerID := "usr-attacker-list"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: ownerID,
+		DisplayName:    "Victim Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules", profileID), nil)
+	req.Header.Set("X-Test-User-ID", attackerID)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestListSchedules_NotFound_Profile(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	// Non-existent valid UUID
+	req := httptest.NewRequest(http.MethodGet, "/profiles/99999999-9999-9999-9999-999999999999/medication-schedules", nil)
+	req.Header.Set("X-Test-User-ID", "any-user")
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 Not Found, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Invalid format UUID
+	reqInvalidUUID := httptest.NewRequest(http.MethodGet, "/profiles/invalid-uuid-format/medication-schedules", nil)
+	reqInvalidUUID.Header.Set("X-Test-User-ID", "any-user")
+
+	wInvalidUUID := httptest.NewRecorder()
+	router.ServeHTTP(wInvalidUUID, reqInvalidUUID)
+
+	if wInvalidUUID.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for invalid UUID profile format, got %d: %s", wInvalidUUID.Code, wInvalidUUID.Body.String())
+	}
+}
+
+func TestListSchedules_MissingAuth(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/profiles/11111111-1111-1111-1111-111111111111/medication-schedules", nil)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestListSchedules_InvalidPaginationParams(t *testing.T) {
+	repo := newMockMedicationRepo()
+	router := setupTestServer(repo)
+
+	profileID := "66666666-6666-6666-6666-666666666666"
+	userID := "usr-owner-invalid-params"
+	_ = repo.CreateProfile(context.Background(), &model.Profile{
+		ID:             profileID,
+		OwnerAccountID: userID,
+		DisplayName:    "Test Profile",
+		Timezone:       "Asia/Ho_Chi_Minh",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	})
+
+	invalidQueries := []string{
+		"?page=0",
+		"?page=-1",
+		"?page=abc",
+		"?limit=0",
+		"?limit=-5",
+		"?limit=xyz",
+	}
+
+	for _, q := range invalidQueries {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/profiles/%s/medication-schedules%s", profileID, q), nil)
+		req.Header.Set("X-Test-User-ID", userID)
+
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("query %s: expected 422 Unprocessable Entity, got %d: %s", q, w.Code, w.Body.String())
+		}
 	}
 }

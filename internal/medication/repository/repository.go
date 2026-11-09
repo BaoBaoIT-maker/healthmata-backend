@@ -26,6 +26,7 @@ type MedicationRepository interface {
 		occurrences []model.DoseOccurrence,
 	) error
 	FindScheduleDetail(ctx context.Context, profileID, scheduleID string) (*dto.ScheduleDetailResponse, error)
+	ListSchedulesByProfile(ctx context.Context, profileID string, statusFilter string, offset, limit int) ([]dto.ScheduleDetailResponse, int, error)
 	UpdateScheduleStatus(ctx context.Context, scheduleID, status string) error
 	UpdateScheduleTx(
 		ctx context.Context,
@@ -472,4 +473,143 @@ func (r *pgMedicationRepository) UpdateScheduleTx(
 	}
 
 	return nil
+}
+
+func (r *pgMedicationRepository) ListSchedulesByProfile(
+	ctx context.Context,
+	profileID string,
+	statusFilter string,
+	offset, limit int,
+) ([]dto.ScheduleDetailResponse, int, error) {
+	if !model.IsValidUUID(profileID) {
+		return nil, 0, mederrors.ErrProfileNotFound
+	}
+
+	var countQuery string
+	var countArgs []interface{}
+	if statusFilter != "" {
+		countQuery = `SELECT COUNT(*) FROM medication_schedules WHERE profile_id = $1 AND status = $2`
+		countArgs = []interface{}{profileID, statusFilter}
+	} else {
+		countQuery = `SELECT COUNT(*) FROM medication_schedules WHERE profile_id = $1`
+		countArgs = []interface{}{profileID}
+	}
+
+	var totalCount int
+	if err := r.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&totalCount); err != nil {
+		return nil, 0, fmt.Errorf("count medication schedules failed: %w", err)
+	}
+
+	if totalCount == 0 {
+		return []dto.ScheduleDetailResponse{}, 0, nil
+	}
+
+	var selectQuery string
+	var selectArgs []interface{}
+	if statusFilter != "" {
+		selectQuery = `
+			SELECT 
+				s.id,
+				s.profile_id,
+				s.status,
+				s.current_version,
+				s.created_at,
+				s.updated_at,
+				r.medication_name,
+				r.instructions,
+				r.recurrence_rule,
+				r.timezone,
+				r.effective_at
+			FROM medication_schedules s
+			INNER JOIN schedule_revisions r 
+				ON r.schedule_id = s.id AND r.version = s.current_version
+			WHERE s.profile_id = $1 AND s.status = $2
+			ORDER BY s.created_at DESC, s.id DESC
+			LIMIT $3 OFFSET $4
+		`
+		selectArgs = []interface{}{profileID, statusFilter, limit, offset}
+	} else {
+		selectQuery = `
+			SELECT 
+				s.id,
+				s.profile_id,
+				s.status,
+				s.current_version,
+				s.created_at,
+				s.updated_at,
+				r.medication_name,
+				r.instructions,
+				r.recurrence_rule,
+				r.timezone,
+				r.effective_at
+			FROM medication_schedules s
+			INNER JOIN schedule_revisions r 
+				ON r.schedule_id = s.id AND r.version = s.current_version
+			WHERE s.profile_id = $1
+			ORDER BY s.created_at DESC, s.id DESC
+			LIMIT $2 OFFSET $3
+		`
+		selectArgs = []interface{}{profileID, limit, offset}
+	}
+
+	rows, err := r.db.QueryContext(ctx, selectQuery, selectArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query medication schedules failed: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]dto.ScheduleDetailResponse, 0, limit)
+	for rows.Next() {
+		var (
+			sID, pID, status, medName, instructions, tz string
+			version                                     int
+			createdAt, updatedAt, effectiveAt           time.Time
+			recRuleBytes                                []byte
+		)
+
+		if err := rows.Scan(
+			&sID,
+			&pID,
+			&status,
+			&version,
+			&createdAt,
+			&updatedAt,
+			&medName,
+			&instructions,
+			&recRuleBytes,
+			&tz,
+			&effectiveAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan medication schedule row failed: %w", err)
+		}
+
+		var recRule dto.RecurrenceRule
+		if err := json.Unmarshal(recRuleBytes, &recRule); err != nil {
+			return nil, 0, fmt.Errorf("unmarshal recurrence rule failed: %w", err)
+		}
+
+		items = append(items, dto.ScheduleDetailResponse{
+			ScheduleID:     sID,
+			ProfileID:      pID,
+			Status:         status,
+			Version:        version,
+			MedicationName: medName,
+			Instructions:   instructions,
+			Recurrence:     recRule,
+			EffectivePeriod: dto.EffectivePeriod{
+				StartDate: recRule.StartDate,
+				EndDate:   recRule.EndDate,
+			},
+			Timezone:    tz,
+			EffectiveAt: effectiveAt.UTC().Format(time.RFC3339),
+			CreatedAt:   createdAt.UTC().Format(time.RFC3339),
+			UpdatedAt:   updatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("rows iteration failed: %w", err)
+	}
+
+	return items, totalCount, nil
 }
