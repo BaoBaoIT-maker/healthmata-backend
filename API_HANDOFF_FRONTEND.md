@@ -1,10 +1,15 @@
-# HealMata — Authentication API Documentation (For Frontend / React Native)
+# HealMata — Backend API Documentation (For Frontend / React Native)
 
-> **Tài liệu Hướng dẫn Tích hợp & Kiểm thử API Xác thực (HM-SCR-02)**  
+> **Tài liệu Hướng dẫn Tích hợp & Kiểm thử API (Flow 01: Auth & Flow 02: Medication)**  
 > **Backend Environment:** Live Render Production  
 > **Base URL:** `https://healthmata-api.onrender.com/api/v1`  
 > **Author:** Backend Team  
 > **Target:** Mobile App (iOS / Android React Native) & Web Frontend  
+
+---
+
+# PHẦN 1: FLOW 01 — XÁC THỰC VÀ TÀI KHOẢN (AUTH MODULE)
+*(Đối chiếu Prototype Flow 01: HM-SCR-02)*  
 
 ---
 
@@ -284,3 +289,272 @@ Gọi khi Access Token hết hạn (khi app nhận lỗi `401` từ các API ngh
 | `EMAIL_MISSING` | 422 | Người dùng từ chối cấp quyền email khi bấm Google/Facebook Sign-In. |
 | `RATE_LIMITED` | 429 | Gửi quá 5 request/phút. Hiển thị đếm ngược theo header `Retry-After`. |
 | `AUTH_INTERNAL_ERROR` | 500 | Lỗi server nội bộ. Hiển thị: *"An unexpected error occurred. Please try again."* |
+
+---
+
+# PHẦN 2: FLOW 02 — QUẢN LÝ LỊCH UỐNG THUỐC (MEDICATION MODULE)
+*(Đối chiếu Prototype Flow 02: Màn s10, s11, s11-review, s28, s11-edit và popup HM-POP-04)*
+
+## 1. Khái niệm Cốt lõi & Quy tắc Tích hợp cho Frontend
+
+### 1.1. Header bắt buộc cho tất cả API Medication
+- **Authorization:** `Bearer <access_token>` (Bắt buộc). Backend tự động trích xuất Account ID từ token và kiểm tra quyền sở hữu đối với `profileId`. Không bao giờ tin cậy ID gửi từ client.
+- **Idempotency-Key:** Header `Idempotency-Key: <UUID>` **bắt buộc** đối với tất cả các thao tác ghi (`POST` tạo lịch, `PATCH` sửa lịch, `POST` dừng lịch).
+  - Client tự sinh một chuỗi UUID v4 trước khi gửi request.
+  - Khi gặp lỗi mạng / timeout / chưa rõ kết quả: Client gửi lại **chính xác** request với cùng `Idempotency-Key`.
+  - Backend cam kết thực thi đúng 1 lần duy nhất và trả về kết quả đã lưu mà không tạo bản ghi mới hay tăng version nhiều lần.
+
+### 1.2. Optimistic Concurrency Control (OCC)
+- Khi chỉnh sửa (`PATCH`) hoặc dừng lịch (`POST .../stop`), client **bắt buộc** gửi kèm `expected_version` (phiên bản hiện tại client đang giữ).
+- Nếu phiên bản trên server đã bị thay đổi bởi thiết bị/phiên khác $\rightarrow$ Server trả về `409 Conflict` với mã lỗi `VERSION_CONFLICT`.
+- **Xử lý trên Frontend:** Khi nhận `409 VERSION_CONFLICT`, Frontend gọi lại `GET` để tải phiên bản mới nhất, thông báo người dùng và hiển thị dữ liệu mới.
+
+### 1.3. Định dạng Quy tắc lặp lại (Recurrence Rule)
+Áp dụng trong `CreateScheduleRequest` và `UpdateScheduleRequest`:
+- `type`: `"DAILY"` (Hằng ngày), `"WEEKDAYS"` (Các ngày trong tuần), `"ONE_TIME"` (Một lần duy nhất).
+- `local_times`: Mảng các mốc giờ uống dạng `["HH:mm"]` theo định dạng 24h (ví dụ `["08:00", "20:00"]`).
+- `start_date`: Định dạng ngày bắt đầu `YYYY-MM-DD` (bắt buộc).
+- `end_date`: Định dạng ngày kết thúc `YYYY-MM-DD` (tùy chọn).
+- `days_of_week`: Mảng số nguyên `[1, 2, ..., 7]` (1=Thứ 2, ..., 7=Chủ nhật) khi `type` là `"WEEKDAYS"`.
+
+---
+
+## 2. Chi tiết các API Endpoints (Flow 02)
+
+### 2.1. Tạo Lịch Uống Thuốc Mới
+Tạo lịch uống thuốc mới cho một hồ sơ bệnh nhân, tự động sinh các liều uống dự kiến (Dose Occurrences) trong 30 ngày tới.
+- **Màn hình trong Prototype:** `s11-review`
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/medication-schedules`
+- **Headers:**
+  - `Authorization: Bearer <access_token>`
+  - `Idempotency-Key: <UUID>`
+  - `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "medication_name": "Amlodipine 5mg",
+    "instructions": "Uống 1 viên sau bữa ăn sáng",
+    "recurrence": {
+      "type": "DAILY",
+      "local_times": ["08:00"],
+      "start_date": "2026-11-10",
+      "end_date": "2026-12-10"
+    },
+    "timezone": "Asia/Ho_Chi_Minh"
+  }
+  ```
+  *(Trường `timezone` tùy chọn; nếu bỏ trống, backend sẽ tự động lấy múi giờ của profile hoặc mặc định `Asia/Ho_Chi_Minh`)*.
+- **Response `201 Created`:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "c1f72740-9ec8-417c-a496-e2609fa2a884",
+      "operation_status": "SUCCEEDED",
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "schedule_id": "18f99e3d-71b3-4638-b7eb-d119fcdae580",
+      "version": 1,
+      "status": "ACTIVE",
+      "effective_at": "2026-11-09T08:00:00Z",
+      "occurrences_count": 31
+    },
+    "message": "MEDICATION_SCHEDULE_CREATED"
+  }
+  ```
+
+---
+
+### 2.2. Danh Sách Lịch Thuốc của Hồ Sơ (Phân Trang & Lọc)
+Lấy danh sách các lịch thuốc đang quản lý trong hồ sơ, hỗ trợ phân trang và lọc theo trạng thái hiệu lực.
+- **Màn hình trong Prototype:** `s10` (Thuốc của tôi)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/medication-schedules`
+- **Query Parameters:**
+  - `page`: Số thứ tự trang (mặc định: `1`, số nguyên $> 0$).
+  - `limit`: Số phần tử trên mỗi trang (mặc định: `20`, tối đa `100`).
+  - `status`: Lọc theo trạng thái: `"ACTIVE"` (Đang hiệu lực) hoặc `"STOPPED"` (Đã dừng). Bỏ trống để lấy tất cả.
+- **Ví dụ gọi:** `GET /profiles/{profileId}/medication-schedules?page=1&limit=20&status=ACTIVE`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK`:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "items": [
+        {
+          "schedule_id": "18f99e3d-71b3-4638-b7eb-d119fcdae580",
+          "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+          "status": "ACTIVE",
+          "version": 1,
+          "medication_name": "Amlodipine 5mg",
+          "instructions": "Uống 1 viên sau bữa ăn sáng",
+          "recurrence": {
+            "type": "DAILY",
+            "local_times": ["08:00"],
+            "start_date": "2026-11-10",
+            "end_date": "2026-12-10"
+          },
+          "effective_period": {
+            "start_date": "2026-11-10",
+            "end_date": "2026-12-10"
+          },
+          "timezone": "Asia/Ho_Chi_Minh",
+          "effective_at": "2026-11-09T08:00:00Z",
+          "reminder_status": {
+            "enabled": true,
+            "updated_at": "2026-11-09T08:00:00Z"
+          },
+          "created_at": "2026-11-09T08:00:00Z",
+          "updated_at": "2026-11-09T08:00:00Z"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "limit": 20,
+        "total_items": 1,
+        "total_pages": 1,
+        "has_more": false
+      }
+    },
+    "message": "MEDICATION_SCHEDULES_FOUND"
+  }
+  ```
+  *(Khi profile chưa có lịch nào, backend luôn trả về `items: []` rỗng, tuyệt đối không trả `null`)*.
+
+---
+
+### 2.3. Chi Tiết Lịch Uống Thuốc
+Lấy thông tin snapshot phiên bản hiện tại của một lịch thuốc.
+- **Màn hình trong Prototype:** `s28` (Chi tiết lịch thuốc)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/medication-schedules/{scheduleId}`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK`:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "schedule_id": "18f99e3d-71b3-4638-b7eb-d119fcdae580",
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "status": "ACTIVE",
+      "version": 1,
+      "medication_name": "Amlodipine 5mg",
+      "instructions": "Uống 1 viên sau bữa ăn sáng",
+      "recurrence": {
+        "type": "DAILY",
+        "local_times": ["08:00"],
+        "start_date": "2026-11-10",
+        "end_date": "2026-12-10"
+      },
+      "effective_period": {
+        "start_date": "2026-11-10",
+        "end_date": "2026-12-10"
+      },
+      "timezone": "Asia/Ho_Chi_Minh",
+      "effective_at": "2026-11-09T08:00:00Z",
+      "created_at": "2026-11-09T08:00:00Z",
+      "updated_at": "2026-11-09T08:00:00Z"
+    },
+    "message": "MEDICATION_SCHEDULE_FOUND"
+  }
+  ```
+
+---
+
+### 2.4. Chỉnh Sửa Lịch Uống Thuốc (OCC & Idempotency)
+Cập nhật thông tin lịch thuốc (tên thuốc, giờ uống, chu kỳ lặp...). Hệ thống sẽ tăng `version`, lưu revision mới, dọn dẹp các liều tương lai chưa ghi nhận và tính toán lại liều mới.
+- **Màn hình trong Prototype:** `s11-edit` $\rightarrow$ `s11-review`
+- **Method:** `PATCH`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/medication-schedules/{scheduleId}`
+- **Headers:**
+  - `Authorization: Bearer <access_token>`
+  - `Idempotency-Key: <UUID>`
+  - `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "expected_version": 1,
+    "medication_name": "Amlodipine 10mg",
+    "instructions": "Bác sĩ tăng liều: Uống 1 viên sau ăn sáng",
+    "recurrence": {
+      "type": "DAILY",
+      "local_times": ["08:30"],
+      "start_date": "2026-11-10"
+    }
+  }
+  ```
+- **Response `200 OK`:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "d9812a10-410a-4a25-92ca-49d71c4c1a89",
+      "operation_status": "SUCCEEDED",
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "schedule_id": "18f99e3d-71b3-4638-b7eb-d119fcdae580",
+      "version": 2,
+      "status": "ACTIVE",
+      "effective_at": "2026-11-09T09:00:00Z",
+      "occurrences_count": 30
+    },
+    "message": "MEDICATION_SCHEDULE_UPDATED"
+  }
+  ```
+
+---
+
+### 2.5. Dừng Lịch Uống Thuốc trong App
+Dừng một lịch thuốc đang hiệu lực. Hệ thống sẽ chuyển trạng thái sang `"STOPPED"`, hủy bỏ các liều dùng tương lai chưa uống (`PENDING`), đồng thời **bảo tồn 100% dữ liệu lịch sử ghi nhận (`TAKEN`, `SKIPPED`) trước đó**.
+- **Màn hình trong Prototype:** `s28` (Nút *"Dừng lịch trong app"* $\rightarrow$ Popup `HM-POP-04`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/medication-schedules/{scheduleId}/stop`
+- **Headers:**
+  - `Authorization: Bearer <access_token>`
+  - `Idempotency-Key: <UUID>`
+  - `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "expected_version": 2
+  }
+  ```
+  *(Có thể truyền thêm `"stopped_at": "2026-11-09T18:00:00Z"` nếu người dùng chọn dừng từ một thời điểm cụ thể)*.
+- **Response `200 OK`:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "e2a1b940-19ef-4c8d-8a2b-871c50e23812",
+      "operation_status": "SUCCEEDED",
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "schedule_id": "18f99e3d-71b3-4638-b7eb-d119fcdae580",
+      "version": 3,
+      "status": "STOPPED",
+      "effective_at": "2026-11-09T09:30:00Z",
+      "reminder_status": {
+        "enabled": false,
+        "updated_at": "2026-11-09T09:30:00Z"
+      }
+    },
+    "message": "MEDICATION_SCHEDULE_STOPPED"
+  }
+  ```
+- **Hành vi xử lý trên Mobile:**
+  - Khi nhận `reminder_status.enabled == false`, App gọi Native Notification Manager để hủy toàn bộ các local notifications đã lên lịch cho `schedule_id` này.
+  - Cập nhật UI màn hình `s28` hiển thị pill trạng thái `"Đã dừng"` và disable nút dừng.
+
+---
+
+## 3. Bảng Mã Lỗi Chuẩn Hóa của Module Thuốc (Medication Error Codes)
+
+| Error Code | HTTP Status | Nguyên nhân | Hướng dẫn xử lý cho Frontend |
+| :--- | :---: | :--- | :--- |
+| `AUTH_REQUIRED` | 401 | Thiếu token Bearer hoặc token hết hạn. | Gọi API `POST /auth/session/restore` để làm mới token hoặc chuyển về màn hình đăng nhập. |
+| `ACCESS_DENIED` | 403 | Tài khoản đăng nhập không phải là chủ sở hữu (owner) của `profileId`. | Hiển thị: *"Bạn không có quyền thao tác trên hồ sơ này."* |
+| `RESOURCE_NOT_FOUND` | 404 | Không tìm thấy `profileId` hoặc `scheduleId`, hoặc schedule không thuộc profile này. | Hiển thị: *"Lịch thuốc hoặc hồ sơ không tồn tại."* Quay lại danh sách. |
+| `VERSION_CONFLICT` | 409 | `expected_version` gửi lên khác với phiên bản thực tế trên server (do thiết bị khác đã sửa/dừng). | Hiển thị: *"Lịch thuốc đã được cập nhật ở nơi khác. Vui lòng tải lại dữ liệu mới nhất."* Gọi lại API GET Detail để sync. |
+| `RESOURCE_STATE_CONFLICT` | 409 | Thao tác không hợp lệ với trạng thái hiện tại (ví dụ: cố gắng sửa hoặc dừng một lịch đã `STOPPED`). | Hiển thị: *"Lịch thuốc này đã dừng, không thể thao tác tiếp."* |
+| `OPERATION_KEY_REUSED` | 409 | `Idempotency-Key` này đã từng được sử dụng trước đó nhưng với một payload nội dung khác. | Tạo một UUID mới cho `Idempotency-Key` và thử lại. |
+| `VALIDATION_FAILED` | 422 | Thiếu tên thuốc, sai định dạng ngày/giờ (`local_times`, `start_date`), `end_date < start_date`, hoặc `expected_version <= 0`. | Hiển thị thông báo chi tiết trong trường `error.message` cho người dùng sửa form. |
+| `INTERNAL_ERROR` | 500 | Lỗi xử lý cơ sở dữ liệu nội bộ. | Hiển thị: *"Hệ thống gián đoạn. Vui lòng thử lại sau giây lát."* |
