@@ -1,0 +1,918 @@
+{
+	"info": {
+		"_postman_id": "c71a39d2-5e6f-4a8b-9012-3f8d9b1c4e7a",
+		"name": "HealMata - Flow 02 Create Medication Schedule",
+		"description": "Comprehensive Postman test collection for Flow 02: POST /v1/profiles/{profileId}/medication-schedules.\nCovers Happy Path, Timezone Fallback, Idempotency (Repeat & Tamper Conflict), Recurrence Rules (Daily, Weekdays, One-Time), Profile Access Control (403), Field-Level Validations (422), and Authentication (401).",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		},
+		{
+			"key": "apiPrefix",
+			"value": "/api/v1",
+			"type": "string"
+		},
+		{
+			"key": "accessToken",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "profileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+			"type": "string"
+		},
+		{
+			"key": "otherProfileId",
+			"value": "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22",
+			"type": "string"
+		},
+		{
+			"key": "testIdempotencyKey",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "savedScheduleId",
+			"value": "",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "00. Auth - Sign In Email (Auto-save Access Token)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"test@example.com\",\n    \"password\": \"CorrectPassword123!\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"auth",
+						"sign-in",
+						"email"
+					]
+				},
+				"description": "Optional helper: logs in a test account to retrieve a valid Bearer token and stores it automatically in {{accessToken}}."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"if (pm.response.code === 200) {",
+							"    var res = pm.response.json();",
+							"    if (res.data && res.data.session && res.data.session.access_token) {",
+							"        pm.collectionVariables.set('accessToken', res.data.session.access_token);",
+							"        console.log('Saved accessToken to collection variables');",
+							"    }",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "01. TC01 - Happy Path: Create Daily Medication Schedule (201 Created)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"// Generate dynamic UUID for Idempotency-Key",
+							"var key = 'idemp-' + pm.variables.replaceIn('{{$guid}}');",
+							"pm.collectionVariables.set('testIdempotencyKey', key);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"pm.test('Response matches Flow 02 envelope contract', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.message).to.eql('MEDICATION_SCHEDULE_CREATED');",
+							"    pm.expect(res.data.operation_status).to.eql('SUCCEEDED');",
+							"    pm.expect(res.data.status).to.eql('ACTIVE');",
+							"    pm.expect(res.data.version).to.eql(1);",
+							"    pm.expect(res.data.schedule_id).to.be.a('string').and.not.empty;",
+							"    pm.expect(res.data.effective_at).to.be.a('string').and.not.empty;",
+							"    pm.expect(res.data.occurrences_count).to.be.above(0);",
+							"    ",
+							"    // Save schedule ID for subsequent idempotency test",
+							"    pm.collectionVariables.set('savedScheduleId', res.data.schedule_id);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{testIdempotencyKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Thuốc huyết áp Amlodipine 5mg\",\n    \"instructions\": \"Uống 1 viên sau ăn sáng và 1 viên sau ăn tối\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\", \"20:00\"],\n        \"start_date\": \"2026-11-10\",\n        \"end_date\": \"2026-11-20\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Creates a 10-day daily schedule with 2 doses per day. Verifies 201 Created and saves schedule_id and Idempotency-Key for TC02/TC03."
+			}
+		},
+		{
+			"name": "02. TC02 - Idempotency Hit: Retry with SAME Key and SAME Body (201 Cached)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 201 Created (Cached Idempotent Response)', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"pm.test('Returned schedule_id and operation_id match original request', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.data.schedule_id).to.eql(pm.collectionVariables.get('savedScheduleId'));",
+							"    pm.expect(res.data.operation_id).to.eql(pm.collectionVariables.get('testIdempotencyKey'));",
+							"    pm.expect(res.data.version).to.eql(1);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{testIdempotencyKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Thuốc huyết áp Amlodipine 5mg\",\n    \"instructions\": \"Uống 1 viên sau ăn sáng và 1 viên sau ăn tối\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\", \"20:00\"],\n        \"start_date\": \"2026-11-10\",\n        \"end_date\": \"2026-11-20\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Retries the identical payload using the same Idempotency-Key. Must return the exact cached 201 response without duplicating rows in database."
+			}
+		},
+		{
+			"name": "03. TC03 - Idempotency Rejection: Reused Key with CHANGED Body (409 Conflict)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 409 Conflict', function () {",
+							"    pm.response.to.have.status(409);",
+							"});",
+							"",
+							"pm.test('Error code is OPERATION_KEY_REUSED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('OPERATION_KEY_REUSED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{testIdempotencyKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Thuốc giả mạo đổi tên\",\n    \"instructions\": \"Nội dung đã bị sửa đổi\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\", \"20:00\"],\n        \"start_date\": \"2026-11-10\",\n        \"end_date\": \"2026-11-20\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Reuses {{testIdempotencyKey}} but changes medication_name. Server detects hash mismatch and rejects with 409 OPERATION_KEY_REUSED."
+			}
+		},
+		{
+			"name": "04. TC04 - Timezone Fallback: Omitted Timezone uses Profile Timezone (201 Created)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"pm.test('Schedule created using fallback profile timezone', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.data.status).to.eql('ACTIVE');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "idemp-tz-fallback-{{$guid}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Vitamin C 1000mg\",\n    \"instructions\": \"Uống sau bữa trưa\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"12:00\"],\n        \"start_date\": \"2026-11-10\"\n    }\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Omits 'timezone' in payload. Server falls back to profile.timezone (or default Asia/Ho_Chi_Minh)."
+			}
+		},
+		{
+			"name": "05. TC05 - Recurrence Rule: WEEKDAYS (Monday - Friday Only) (201 Created)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"pm.test('Occurrences count matches exactly 5 weekdays for 7 calendar days', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    // Nov 9 2026 (Mon) to Nov 15 2026 (Sun) has exactly 5 weekdays",
+							"    pm.expect(res.data.occurrences_count).to.eql(5);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "idemp-weekdays-{{$guid}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Viên uống bổ não ngày làm việc\",\n    \"instructions\": \"Chỉ uống từ thứ Hai đến thứ Sáu\",\n    \"recurrence\": {\n        \"type\": \"WEEKDAYS\",\n        \"local_times\": [\"08:30\"],\n        \"start_date\": \"2026-11-09\",\n        \"end_date\": \"2026-11-15\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Verifies WEEKDAYS recurrence rule skips Saturday and Sunday, generating exactly 5 occurrences for 7 calendar days."
+			}
+		},
+		{
+			"name": "06. TC06 - Recurrence Rule: ONE_TIME (Single Dose) (201 Created)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"pm.test('Occurrences count is exactly 1', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.data.occurrences_count).to.eql(1);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "idemp-onetime-{{$guid}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Thuốc tẩy giun định kỳ\",\n    \"instructions\": \"Uống 1 liều duy nhất trước khi đi ngủ\",\n    \"recurrence\": {\n        \"type\": \"ONE_TIME\",\n        \"local_times\": [\"21:00\"],\n        \"start_date\": \"2026-11-10\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Tests ONE_TIME recurrence rule which persists exactly 1 occurrence on the start date."
+			}
+		},
+		{
+			"name": "07. TC07 - Security: Cross-Profile Access Denied (403 Forbidden)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 403 Forbidden', function () {",
+							"    pm.response.to.have.status(403);",
+							"});",
+							"",
+							"pm.test('Error code is ACCESS_DENIED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('ACCESS_DENIED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Trái phép\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    }\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{otherProfileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{otherProfileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Sends request with user A's token against user B's profileId ({{otherProfileId}}). Verifies 403 ACCESS_DENIED."
+			}
+		},
+		{
+			"name": "08. TC08 - Validation Error: Invalid Timezone Name (422 Unprocessable)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 422 Unprocessable Entity', function () {",
+							"    pm.response.to.have.status(422);",
+							"});",
+							"",
+							"pm.test('Error code is VALIDATION_FAILED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('VALIDATION_FAILED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Paracetamol 500mg\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    },\n    \"timezone\": \"Mars/Olympus_Mons\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Supplies an unparseable IANA timezone ('Mars/Olympus_Mons'). Expects 422 VALIDATION_FAILED."
+			}
+		},
+		{
+			"name": "09. TC09 - Validation Error: Start Date after End Date (422 Unprocessable)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 422 Unprocessable Entity', function () {",
+							"    pm.response.to.have.status(422);",
+							"});",
+							"",
+							"pm.test('Error code is VALIDATION_FAILED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('VALIDATION_FAILED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Paracetamol 500mg\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-20\",\n        \"end_date\": \"2026-11-10\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Supplies start_date (Nov 20) later than end_date (Nov 10). Expects 422 VALIDATION_FAILED."
+			}
+		},
+		{
+			"name": "10. TC10 - Validation Error: Empty Medication Name (422 Unprocessable)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 422 Unprocessable Entity', function () {",
+							"    pm.response.to.have.status(422);",
+							"});",
+							"",
+							"pm.test('Error code is VALIDATION_FAILED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('VALIDATION_FAILED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"   \",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Supplies whitespace-only medication_name. Expects 422 VALIDATION_FAILED."
+			}
+		},
+		{
+			"name": "11. TC11 - Validation Error: Invalid Local Time Format (422 Unprocessable)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 422 Unprocessable Entity', function () {",
+							"    pm.response.to.have.status(422);",
+							"});",
+							"",
+							"pm.test('Error code is VALIDATION_FAILED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('VALIDATION_FAILED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Paracetamol 500mg\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"25:99\"],\n        \"start_date\": \"2026-11-10\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Supplies invalid time string '25:99' (outside 00:00 to 23:59). Expects 422 VALIDATION_FAILED."
+			}
+		},
+		{
+			"name": "12. TC12 - Security: Missing Bearer Token (401 Unauthorized)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 401 Unauthorized', function () {",
+							"    pm.response.to.have.status(401);",
+							"});",
+							"",
+							"pm.test('Error code is AUTH_UNAUTHORIZED or AUTH_REQUIRED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(['AUTH_UNAUTHORIZED', 'AUTH_REQUIRED']).to.include(res.error.code);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Thuốc không có token\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    }\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Calls endpoint without any Authorization header. Verifies 401 Unauthorized."
+			}
+		},
+		{
+			"name": "13. TC13 - Get Schedule Detail: Happy Path (200 OK)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"pm.test('Response matches Schedule Detail schema', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.message).to.eql('MEDICATION_SCHEDULE_FOUND');",
+							"    pm.expect(res.data.schedule_id).to.eql(pm.collectionVariables.get('savedScheduleId'));",
+							"    pm.expect(res.data.profile_id).to.eql(pm.collectionVariables.get('profileId'));",
+							"    pm.expect(res.data.status).to.eql('ACTIVE');",
+							"    pm.expect(res.data.version).to.eql(1);",
+							"    pm.expect(res.data.medication_name).to.be.a('string').and.not.empty;",
+							"    pm.expect(res.data.recurrence).to.be.an('object');",
+							"    pm.expect(res.data.effective_at).to.be.a('string').and.not.empty;",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{savedScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{savedScheduleId}}"
+					]
+				},
+				"description": "Retrieves medication schedule details for the schedule created in TC01. Returns 200 OK with full details."
+			}
+		},
+		{
+			"name": "14. TC14 - Get Schedule Detail: Access Denied (403 Forbidden)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 403 Forbidden', function () {",
+							"    pm.response.to.have.status(403);",
+							"});",
+							"",
+							"pm.test('Error code is ACCESS_DENIED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('ACCESS_DENIED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{otherProfileId}}/medication-schedules/{{savedScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{otherProfileId}}",
+						"medication-schedules",
+						"{{savedScheduleId}}"
+					]
+				},
+				"description": "User A attempts to access schedule under User B's profile. Verifies 403 ACCESS_DENIED."
+			}
+		},
+		{
+			"name": "15. TC15 - Get Schedule Detail: Non-existent Schedule (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"pm.test('Error code is RESOURCE_NOT_FOUND', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/00000000-0000-0000-0000-000000000000",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"00000000-0000-0000-0000-000000000000"
+					]
+				},
+				"description": "Requests a non-existent schedule UUID. Verifies 404 RESOURCE_NOT_FOUND."
+			}
+		}
+	]
+}

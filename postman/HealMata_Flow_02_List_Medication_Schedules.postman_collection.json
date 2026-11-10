@@ -1,0 +1,678 @@
+{
+	"info": {
+		"_postman_id": "c71a39d2-5e48-4a9b-9821-3e8f0a1c4b7d",
+		"name": "HealMata - Flow 02 List Medication Schedules",
+		"description": "Comprehensive Postman test collection for Flow 02: GET /v1/profiles/{profileId}/medication-schedules (Screen s10 - Thuốc của tôi / My Medication).\nCovers:\n- TC01: Default Pagination (page 1, limit 20)\n- TC02: Pagination with custom page & limit (page=1, limit=2)\n- TC03: Pagination next page (page=2, limit=2)\n- TC04: Filter by status ACTIVE\n- TC05: Filter by status STOPPED\n- TC06: Empty Result for profile with no schedules (200 OK with items: [], total_items: 0)\n- TC07: Access Denied when caller does not own target profile (403 Forbidden)\n- TC08: Profile Not Found for non-existent profile UUID (404 Not Found)\n- TC09: Invalid pagination query parameters (422 Unprocessable Entity)\n- TC10: Unauthorized missing Bearer token (401 Unauthorized)",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		},
+		{
+			"key": "apiPrefix",
+			"value": "/api/v1",
+			"type": "string"
+		},
+		{
+			"key": "accessToken",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "profileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+			"type": "string"
+		},
+		{
+			"key": "secondaryProfileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a99",
+			"type": "string"
+		},
+		{
+			"key": "unauthorizedProfileId",
+			"value": "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "00. Auth - Sign In Email (Auto-save Access Token)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"test@example.com\",\n    \"password\": \"CorrectPassword123!\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"auth",
+						"sign-in",
+						"email"
+					]
+				},
+				"description": "Authenticates the test user account and stores the returned JWT Bearer token into {{accessToken}} collection variable."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Sign in returns 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Response contains valid access token', function () {",
+							"    pm.expect(res.data).to.be.an('object');",
+							"    pm.expect(res.data.session).to.be.an('object');",
+							"    pm.expect(res.data.session.access_token).to.be.a('string').and.not.empty;",
+							"});",
+							"",
+							"if (res.data && res.data.session && res.data.session.access_token) {",
+							"    pm.collectionVariables.set('accessToken', res.data.session.access_token);",
+							"    console.log('Saved accessToken to collection variables successfully');",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "01. Setup - Create Schedule (for Profile A)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {",
+							"    var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);",
+							"    return v.toString(16);",
+							"});",
+							"pm.variables.set('setupIdempotencyKey', uuid);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Setup schedule creation returns 201 Created or 200 OK', function () {",
+							"    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{setupIdempotencyKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Amlodipine 5mg\",\n    \"instructions\": \"Uong 1 vien sau bua sang\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    }\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Pre-populates an active medication schedule under profileId for list testing."
+			}
+		},
+		{
+			"name": "TC01 - List Schedules - Default Pagination (200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Retrieves the list of medication schedules using default pagination (page=1, limit=20)."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Response matches standard wrapper and message', function () {",
+							"    pm.expect(res.success).to.be.true;",
+							"    pm.expect(res.message).to.eql('MEDICATION_SCHEDULES_FOUND');",
+							"    pm.expect(res.data).to.be.an('object');",
+							"});",
+							"",
+							"pm.test('Pagination metadata is well-formed', function () {",
+							"    var p = res.data.pagination;",
+							"    pm.expect(p).to.be.an('object');",
+							"    pm.expect(p.page).to.eql(1);",
+							"    pm.expect(p.limit).to.eql(20);",
+							"    pm.expect(p.total_items).to.be.at.least(1);",
+							"    pm.expect(p.total_pages).to.be.at.least(1);",
+							"    pm.expect(p.has_more).to.be.a('boolean');",
+							"});",
+							"",
+							"pm.test('Items array contains complete schedule detail objects', function () {",
+							"    pm.expect(res.data.items).to.be.an('array');",
+							"    if (res.data.items.length > 0) {",
+							"        var item = res.data.items[0];",
+							"        pm.expect(item.schedule_id).to.be.a('string').and.not.empty;",
+							"        pm.expect(item.profile_id).to.eql(pm.collectionVariables.get('profileId'));",
+							"        pm.expect(item.status).to.be.oneOf(['ACTIVE', 'STOPPED']);",
+							"        pm.expect(item.version).to.be.a('number');",
+							"        pm.expect(item.medication_name).to.be.a('string').and.not.empty;",
+							"        pm.expect(item.effective_period).to.be.an('object');",
+							"        pm.expect(item.effective_period.start_date).to.be.a('string');",
+							"    }",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC02 - List Schedules - Custom Page & Limit (200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules?page=1&limit=2",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					],
+					"query": [
+						{
+							"key": "page",
+							"value": "1"
+						},
+						{
+							"key": "limit",
+							"value": "2"
+						}
+					]
+				},
+				"description": "Tests query parameter parsing for page=1 and limit=2."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Pagination reflects requested page and limit', function () {",
+							"    pm.expect(res.data.pagination.page).to.eql(1);",
+							"    pm.expect(res.data.pagination.limit).to.eql(2);",
+							"    pm.expect(res.data.items.length).to.be.at.most(2);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC03 - List Schedules - Next Page (200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules?page=2&limit=2",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					],
+					"query": [
+						{
+							"key": "page",
+							"value": "2"
+						},
+						{
+							"key": "limit",
+							"value": "2"
+						}
+					]
+				},
+				"description": "Tests querying page 2."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Pagination reflects page 2', function () {",
+							"    pm.expect(res.data.pagination.page).to.eql(2);",
+							"    pm.expect(res.data.pagination.limit).to.eql(2);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC04 - List Schedules - Filter Status ACTIVE (200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules?status=ACTIVE",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					],
+					"query": [
+						{
+							"key": "status",
+							"value": "ACTIVE"
+						}
+					]
+				},
+				"description": "Filters schedules by status=ACTIVE."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('All returned items have status ACTIVE', function () {",
+							"    res.data.items.forEach(function(item) {",
+							"        pm.expect(item.status).to.eql('ACTIVE');",
+							"    });",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC05 - List Schedules - Filter Status STOPPED (200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules?status=STOPPED",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					],
+					"query": [
+						{
+							"key": "status",
+							"value": "STOPPED"
+						}
+					]
+				},
+				"description": "Filters schedules by status=STOPPED."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('All returned items have status STOPPED', function () {",
+							"    res.data.items.forEach(function(item) {",
+							"        pm.expect(item.status).to.eql('STOPPED');",
+							"    });",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC06 - List Schedules - Empty Result (200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{secondaryProfileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{secondaryProfileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Verifies that an authorized profile with no schedules returns 200 OK with items: [], total_items: 0, has_more: false."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Returns empty array and zero total_items', function () {",
+							"    pm.expect(res.data.items).to.be.an('array').and.empty;",
+							"    pm.expect(res.data.pagination.total_items).to.eql(0);",
+							"    pm.expect(res.data.pagination.total_pages).to.eql(0);",
+							"    pm.expect(res.data.pagination.has_more).to.be.false;",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC07 - List Schedules - Access Denied (403 Forbidden)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{unauthorizedProfileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{unauthorizedProfileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Verifies that accessing another user's profile schedules is rejected with 403 ACCESS_DENIED."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 403 Forbidden', function () {",
+							"    pm.response.to.have.status(403);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Error code is ACCESS_DENIED', function () {",
+							"    pm.expect(res.success).to.be.false;",
+							"    pm.expect(res.error.code).to.eql('ACCESS_DENIED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC08 - List Schedules - Profile Not Found (404 Not Found)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/00000000-0000-0000-0000-000000000000/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"00000000-0000-0000-0000-000000000000",
+						"medication-schedules"
+					]
+				},
+				"description": "Verifies that querying a non-existent profile returns 404 RESOURCE_NOT_FOUND."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Error code is RESOURCE_NOT_FOUND', function () {",
+							"    pm.expect(res.success).to.be.false;",
+							"    pm.expect(res.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC09 - List Schedules - Invalid Pagination (422 Unprocessable Entity)",
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules?page=0&limit=abc",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					],
+					"query": [
+						{
+							"key": "page",
+							"value": "0"
+						},
+						{
+							"key": "limit",
+							"value": "abc"
+						}
+					]
+				},
+				"description": "Verifies that invalid page/limit query parameters return 422 VALIDATION_FAILED."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 422 Unprocessable Entity', function () {",
+							"    pm.response.to.have.status(422);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Error code is VALIDATION_FAILED', function () {",
+							"    pm.expect(res.success).to.be.false;",
+							"    pm.expect(res.error.code).to.eql('VALIDATION_FAILED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "TC10 - List Schedules - Unauthorized Missing Bearer Token (401 Unauthorized)",
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Verifies that requests without authentication token are rejected with 401 AUTH_REQUIRED."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 401 Unauthorized', function () {",
+							"    pm.response.to.have.status(401);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Error code is AUTH_REQUIRED', function () {",
+							"    pm.expect(res.success).to.be.false;",
+							"    pm.expect(res.error.code).to.eql('AUTH_REQUIRED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		}
+	]
+}

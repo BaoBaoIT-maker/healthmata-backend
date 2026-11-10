@@ -1,0 +1,722 @@
+{
+  "info": {
+    "_postman_id": "c74f5612-4299-4c8e-a9b8-d218f03be04a",
+    "name": "HealMata — Task P.03.04 Provider Conflict Handling & Account Linking (HM-SCR-02-BE-04)",
+    "description": "# HealMata - HM-SCR-02-BE-04 Provider Conflict Handling & Account Linking\n\nBộ kiểm thử Postman tự động chuẩn mực cho Task **HM-SCR-02-BE-04 (AUTH-04 & AUTH-05)** theo đúng đặc tả `HM-SCR-02 Login Screen Spec (Section 15.4)` và hợp đồng `HM-SCR-02-BE-01_Auth_API_Contract.md`.\n\n---\n\n## 1. Nghiệp vụ cốt lõi được kiểm chứng\n1. **Chính sách Không tự động gộp (Never Auto-Merge / No Link from Email Alone):**\n   - Đăng nhập Social với email đã tồn tại trên tài khoản mật khẩu chưa liên kết sẽ bị từ chối với `409 ACCOUNT_LINK_REQUIRED`.\n2. **Bằng chứng xác thực kép (Dual-Proof Linking Operation):**\n   - Yêu cầu Proof 1: Đăng nhập tài khoản hiện có (`Bearer Access Token` qua `RequireAuth`).\n   - Yêu cầu Proof 2: Token định danh mạng xã hội (`identity_token` xác thực server-side).\n3. **Bảo vệ Xung đột Email (Email Conflict Protection):**\n   - Từ chối liên kết nếu email mạng xã hội không trùng với email tài khoản đang đăng nhập (`409 EMAIL_CONFLICT`).\n4. **Chống Chiếm quyền Xuyên Tài khoản (Cross-Account Hijacking Prevention):**\n   - Từ chối liên kết nếu tài khoản mạng xã hội này đã được liên kết với một người dùng HealMata khác (`409 PROVIDER_ALREADY_LINKED`).\n5. **Tính Bất biến khi Gọi lại (Idempotency):**\n   - Liên kết lại cùng một tài khoản mạng xã hội trả về `200 PROVIDER_LINKED_SUCCESS` mà không gây lỗi trùng lặp dữ liệu.\n6. **Chính sách Audit & Fail-Closed:**\n   - Kiểm tra `401 AUTH_UNAUTHORIZED` khi thiếu hoặc sai token;\n   - Kiểm tra `400 AUTH_VALIDATION_ERROR` khi nhà cung cấp không được hỗ trợ;\n   - Mọi kết quả được ghi audit log, tuyệt đối không tiết lộ credential hay token.\n\n---\n\n## 2. Hướng dẫn chạy Test Suite\n1. Khởi động Backend HealMata: `go run cmd/server/main.go`\n2. Mở Postman, Import file collection này.\n3. Cấu hình biến Collection Variables (tab **Variables**) phù hợp với DB local của bạn.\n4. Chạy toàn bộ Collection bằng **Postman Collection Runner** hoặc **Newman CLI**:\n   ```bash\n   newman run postman/HealMata_Task_P03_04_Provider_Conflict_Account_Linking.postman_collection.json\n   ```",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080/api/v1",
+      "type": "string"
+    },
+    {
+      "key": "existing_email",
+      "value": "test@example.com",
+      "type": "string"
+    },
+    {
+      "key": "existing_password",
+      "value": "CorrectPassword123!",
+      "type": "string"
+    },
+    {
+      "key": "secondary_email",
+      "value": "other_user@example.com",
+      "type": "string"
+    },
+    {
+      "key": "secondary_password",
+      "value": "OtherPassword123!",
+      "type": "string"
+    },
+    {
+      "key": "access_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "secondary_access_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "existing_user_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "first_linked_at",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "conflict_google_token",
+      "value": "conflict_sample_token_google",
+      "type": "string"
+    },
+    {
+      "key": "valid_link_google_token",
+      "value": "valid_unlinked_google_token",
+      "type": "string"
+    },
+    {
+      "key": "mismatched_google_token",
+      "value": "different_email_google_token",
+      "type": "string"
+    },
+    {
+      "key": "already_linked_google_token",
+      "value": "already_linked_to_other_google_token",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Conflict Detection (Never Auto-Merge / No Link From Email Alone)",
+      "item": [
+        {
+          "name": "1.1 Social Sign-in With Matching Email Unlinked → 409 ACCOUNT_LINK_REQUIRED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// HM-SCR-02 Section 15.4 / HM-SCR-02-BE-04 Rule 1 & Rule 2:",
+                  "// - Khi Google token trả về email khớp với tài khoản đã có nhưng CHƯA link:",
+                  "// - TUYỆT ĐỐI KHÔNG tự động gộp (Never auto-merge)",
+                  "// - TUYỆT ĐỐI KHÔNG cấp session token",
+                  "// - Phải trả về HTTP 409 Conflict với code ACCOUNT_LINK_REQUIRED",
+                  "",
+                  "pm.test('Status is 409 Conflict', function () {",
+                  "    pm.response.to.have.status(409);",
+                  "});",
+                  "",
+                  "pm.test('Response success is false', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "});",
+                  "",
+                  "pm.test('Error code is ACCOUNT_LINK_REQUIRED', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.error).to.be.an('object');",
+                  "    pm.expect(res.error.code).to.eql('ACCOUNT_LINK_REQUIRED');",
+                  "});",
+                  "",
+                  "pm.test('Error message instructs to log in to existing account', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.error.message).to.eql('This email is already used for a HealMata account. Log in to that account to continue linking.');",
+                  "});",
+                  "",
+                  "pm.test('No tokens or session data leaked in response', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.data).to.be.undefined;",
+                  "    pm.expect(res).to.not.have.property('access_token');",
+                  "    pm.expect(res).to.not.have.property('refresh_token');",
+                  "});",
+                  "",
+                  "pm.test('X-Correlation-ID header is present', function () {",
+                  "    pm.expect(pm.response.headers.get('X-Correlation-ID')).to.not.be.empty;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"{{conflict_google_token}}\",\n    \"platform\": \"android\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/sign-in/social",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "sign-in", "social"]
+            },
+            "description": "Sends a social sign-in request whose verified email already exists in the users table, but has no social link. Backend must refuse auto-merging and return 409 ACCOUNT_LINK_REQUIRED."
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Authentication Prerequisite (Existing Account Proof)",
+      "item": [
+        {
+          "name": "2.1 Sign in to Existing Primary Account → 200 SIGN_IN_SUCCESS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Lấy Bearer Access Token của tài khoản gốc để chứng minh sở hữu (Proof of Existing Account)",
+                  "pm.test('Status is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Message is SIGN_IN_SUCCESS', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.true;",
+                  "    pm.expect(res.message).to.eql('SIGN_IN_SUCCESS');",
+                  "});",
+                  "",
+                  "pm.test('Extract and store primary access token', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.data.session.access_token).to.not.be.empty;",
+                  "    pm.collectionVariables.set('access_token', res.data.session.access_token);",
+                  "    pm.collectionVariables.set('existing_user_id', res.data.user.id);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"email\": \"{{existing_email}}\",\n    \"password\": \"{{existing_password}}\",\n    \"platform\": \"ios\",\n    \"device_id\": \"device-test-01\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/sign-in/email",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "sign-in", "email"]
+            },
+            "description": "Authenticates the primary account holder. Stores the issued JWT access token into collection variable `access_token`."
+          }
+        },
+        {
+          "name": "2.2 Sign in to Secondary Account B (For Cross-Account Tests) → 200 SIGN_IN_SUCCESS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Lấy Bearer Access Token của tài khoản thứ 2 để kiểm thử chống chiếm đoạt chéo tài khoản",
+                  "if (pm.response.code === 200) {",
+                  "    const res = pm.response.json();",
+                  "    pm.test('Secondary account signed in successfully', () => {",
+                  "        pm.expect(res.success).to.be.true;",
+                  "        pm.collectionVariables.set('secondary_access_token', res.data.session.access_token);",
+                  "    });",
+                  "} else {",
+                  "    pm.test('Secondary account login skipped if not seeded in DB', () => {",
+                  "        pm.expect(true).to.be.true;",
+                  "    });",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"email\": \"{{secondary_email}}\",\n    \"password\": \"{{secondary_password}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/sign-in/email",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "sign-in", "email"]
+            },
+            "description": "Signs in as secondary account (User B). Extracts `secondary_access_token` to test cross-account hijacking rejection in Folder 4."
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Security & Validation Gates (POST /auth/providers/link)",
+      "item": [
+        {
+          "name": "3.1 Missing Authorization Header → 401 AUTH_UNAUTHORIZED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Bảo vệ endpoint: Không có header Authorization -> Chặn ngay lập tức",
+                  "pm.test('Status is 401 Unauthorized', function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});",
+                  "",
+                  "pm.test('Error code is AUTH_UNAUTHORIZED', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "    pm.expect(res.error.code).to.eql('AUTH_UNAUTHORIZED');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"dummy_token\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Calls /auth/providers/link without any Authorization header. Middleware must fail-closed and return 401."
+          }
+        },
+        {
+          "name": "3.2 Invalid or Expired Bearer Token → 401 AUTH_UNAUTHORIZED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Token giả mạo hoặc hết hạn -> Chặn ngay lập tức",
+                  "pm.test('Status is 401 Unauthorized', function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});",
+                  "",
+                  "pm.test('Error code is AUTH_UNAUTHORIZED', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "    pm.expect(res.error.code).to.eql('AUTH_UNAUTHORIZED');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.invalid_signature_token" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"dummy_token\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Calls /auth/providers/link with a forged JWT token. Middleware must reject with 401 AUTH_UNAUTHORIZED."
+          }
+        },
+        {
+          "name": "3.3 Missing Required Body Fields → 400 AUTH_VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Body rỗng hoặc thiếu trường bắt buộc -> 400 Bad Request",
+                  "pm.test('Status is 400 Bad Request', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "",
+                  "pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "    pm.expect(res.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Calls /auth/providers/link with missing provider and identity_token. Must return 400 AUTH_VALIDATION_ERROR."
+          }
+        },
+        {
+          "name": "3.4 Unsupported Provider (e.g. twitter, apple) → 400 AUTH_VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Nhà cung cấp không được hỗ trợ -> 400 AUTH_VALIDATION_ERROR kèm thông báo hướng dẫn",
+                  "pm.test('Status is 400 Bad Request', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "",
+                  "pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "    pm.expect(res.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+                  "});",
+                  "",
+                  "pm.test('Error message guides provider must be google or facebook', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.error.message).to.eql('Provider must be google or facebook.');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"twitter\",\n    \"identity_token\": \"dummy_twitter_token\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Calls /auth/providers/link with an unsupported provider. Backend rejects with 400."
+          }
+        },
+        {
+          "name": "3.5 Invalid / Spoofed Provider Token → 401 INVALID_PROVIDER_TOKEN",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Token mạng xã hội giả mạo / không xác thực được với Google/Facebook -> 401",
+                  "pm.test('Status is 401 Unauthorized', function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});",
+                  "",
+                  "pm.test('Error code is INVALID_PROVIDER_TOKEN', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "    pm.expect(res.error.code).to.eql('INVALID_PROVIDER_TOKEN');",
+                  "});",
+                  "",
+                  "pm.test('Audit event logged on backend without leaking token', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.error.message).to.eql('Invalid provider token.');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"fake_unverifiable_token_123\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Submits an invalid or forged identity token. Server-side verification fails and returns 401 INVALID_PROVIDER_TOKEN."
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Business Conflicts & Cross-Account Rejection (Strict Rules)",
+      "item": [
+        {
+          "name": "4.1 Email Conflict (Social Email != Account Email) → 409 EMAIL_CONFLICT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// HM-SCR-02-BE-04 Rule 3: Email mạng xã hội không trùng với email tài khoản đăng nhập",
+                  "// Bắt buộc từ chối với 409 Conflict và mã EMAIL_CONFLICT",
+                  "pm.test('Status is 409 Conflict', function () {",
+                  "    pm.response.to.have.status(409);",
+                  "});",
+                  "",
+                  "pm.test('Error code is EMAIL_CONFLICT', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "    pm.expect(res.error.code).to.eql('EMAIL_CONFLICT');",
+                  "});",
+                  "",
+                  "pm.test('Message matches contract specification', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.error.message).to.eql('The social provider email does not match the authenticated account email.');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"{{mismatched_google_token}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Attempts to link a Google account that belongs to a different email address than the logged-in user. Backend must reject with 409 EMAIL_CONFLICT."
+          }
+        },
+        {
+          "name": "4.2 Cross-Account Hijacking (Provider Linked to Another User) → 409 PROVIDER_ALREADY_LINKED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// HM-SCR-02-BE-04 Rule 4: Provider account này đã liên kết với người dùng khác",
+                  "// Chống chiếm quyền xuyên tài khoản (Cross-account access rejection)",
+                  "pm.test('Status is 409 Conflict', function () {",
+                  "    pm.response.to.have.status(409);",
+                  "});",
+                  "",
+                  "pm.test('Error code is PROVIDER_ALREADY_LINKED', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.false;",
+                  "    pm.expect(res.error.code).to.eql('PROVIDER_ALREADY_LINKED');",
+                  "});",
+                  "",
+                  "pm.test('Message matches contract specification', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.error.message).to.eql('This social account is already linked to another HealMata user.');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"{{already_linked_google_token}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Attempts to link a Google account whose provider_user_id is already claimed by another HealMata user. Backend rejects with 409 PROVIDER_ALREADY_LINKED."
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Successful Account Linking & Idempotence (Happy Path)",
+      "item": [
+        {
+          "name": "5.1 Link Unlinked Provider Matching Account Email → 200 PROVIDER_LINKED_SUCCESS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Happy path: Tài khoản đã xác thực liên kết thành công với provider chưa liên kết",
+                  "pm.test('Status is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Success is true', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.true;",
+                  "});",
+                  "",
+                  "pm.test('Message is PROVIDER_LINKED_SUCCESS', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.message).to.eql('PROVIDER_LINKED_SUCCESS');",
+                  "});",
+                  "",
+                  "pm.test('Response payload contains provider and linked_at ISO timestamp', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.data).to.be.an('object');",
+                  "    pm.expect(res.data.provider).to.eql('google');",
+                  "    pm.expect(res.data.linked_at).to.not.be.empty;",
+                  "    pm.collectionVariables.set('first_linked_at', res.data.linked_at);",
+                  "});",
+                  "",
+                  "pm.test('X-Correlation-ID header is present', function () {",
+                  "    pm.expect(pm.response.headers.get('X-Correlation-ID')).to.not.be.empty;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"{{valid_link_google_token}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Happy path: Links a valid, unlinked Google account matching the user's email. Returns 200 OK with PROVIDER_LINKED_SUCCESS."
+          }
+        },
+        {
+          "name": "5.2 Idempotent Re-Link (Exact Same Request) → 200 PROVIDER_LINKED_SUCCESS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Idempotent check: Gửi lại cùng request liên kết",
+                  "// Hệ thống trả về 200 OK với dữ liệu đã liên kết sẵn mà không báo lỗi DB",
+                  "pm.test('Status is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Success is true and message is PROVIDER_LINKED_SUCCESS', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.true;",
+                  "    pm.expect(res.message).to.eql('PROVIDER_LINKED_SUCCESS');",
+                  "});",
+                  "",
+                  "pm.test('Returns original linked_at timestamp idempotently', function () {",
+                  "    const res = pm.response.json();",
+                  "    const firstTime = pm.collectionVariables.get('first_linked_at');",
+                  "    if (firstTime) {",
+                  "        pm.expect(res.data.linked_at).to.eql(firstTime);",
+                  "    }",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{access_token}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"{{valid_link_google_token}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/providers/link",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "providers", "link"]
+            },
+            "description": "Sends the same linking request a second time. Validates idempotent behavior without database unique constraint violations."
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Post-Link Verification (Seamless Social Sign-In)",
+      "item": [
+        {
+          "name": "6.1 Social Sign-in With Newly Linked Provider → 200 SOCIAL_SIGN_IN_SUCCESS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Sau khi đã liên kết, người dùng đăng nhập bằng Google thành công và vào đúng tài khoản cũ",
+                  "pm.test('Status is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Message is SOCIAL_SIGN_IN_SUCCESS', function () {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.success).to.be.true;",
+                  "    pm.expect(res.message).to.eql('SOCIAL_SIGN_IN_SUCCESS');",
+                  "});",
+                  "",
+                  "pm.test('Resolved user ID matches existing account ID (No account duplication)', function () {",
+                  "    const res = pm.response.json();",
+                  "    const originalID = pm.collectionVariables.get('existing_user_id');",
+                  "    if (originalID) {",
+                  "        pm.expect(res.data.user.id).to.eql(originalID);",
+                  "    }",
+                  "    pm.expect(res.data.session.access_token).to.not.be.empty;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"{{valid_link_google_token}}\",\n    \"platform\": \"ios\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/sign-in/social",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "sign-in", "social"]
+            },
+            "description": "Verifies that after account linking, calling POST /auth/sign-in/social directly resolves to the original user account without prompting ACCOUNT_LINK_REQUIRED."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -3,7 +3,6 @@ AGENTS.md
 agents.md
 .agents/
 docs/
-postman/
 # Go binaries and test outputs
 *.exe
 *.exe~

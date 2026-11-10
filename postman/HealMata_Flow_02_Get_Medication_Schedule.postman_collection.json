@@ -1,0 +1,757 @@
+{
+	"info": {
+		"_postman_id": "d82b49e3-6f7a-4b9c-8012-4a9e0c2d5f8b",
+		"name": "HealMata - Flow 02 Get Medication Schedule Details",
+		"description": "Comprehensive Postman test collection for Flow 02: GET /v1/profiles/{profileId}/medication-schedules/{scheduleId} (Screen s28).\nCovers:\n- Happy Path for Active Schedule\n- Happy Path for Stopped Schedule\n- Privacy-preserving 404 behavior for Cross-Profile Schedule access (zero data leakage)\n- 404 for Non-existent Schedule & Non-existent Profile\n- 403 Access Denied when caller does not own the target profile\n- 401 Unauthorized for missing/invalid authentication token\n- Graceful handling of invalid UUID syntax in path parameters (resilience against SQLSTATE 22P02)",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		},
+		{
+			"key": "apiPrefix",
+			"value": "/api/v1",
+			"type": "string"
+		},
+		{
+			"key": "accessToken",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "profileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+			"type": "string"
+		},
+		{
+			"key": "secondaryProfileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a99",
+			"type": "string"
+		},
+		{
+			"key": "unauthorizedProfileId",
+			"value": "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22",
+			"type": "string"
+		},
+		{
+			"key": "stoppedScheduleId",
+			"value": "11e5b674-fa54-47ec-bec4-b07c662021c6",
+			"type": "string"
+		},
+		{
+			"key": "activeScheduleId",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "profileBScheduleId",
+			"value": "",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "00. Auth - Sign In Email (Auto-save Access Token)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"test@example.com\",\n    \"password\": \"CorrectPassword123!\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"auth",
+						"sign-in",
+						"email"
+					]
+				},
+				"description": "Authenticates the test user account and stores the returned JWT Bearer token into {{accessToken}} collection variable."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Sign in returns 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Response contains valid access token', function () {",
+							"    pm.expect(res.data).to.be.an('object');",
+							"    pm.expect(res.data.session).to.be.an('object');",
+							"    pm.expect(res.data.session.access_token).to.be.a('string').and.not.empty;",
+							"});",
+							"",
+							"if (res.data && res.data.session && res.data.session.access_token) {",
+							"    pm.collectionVariables.set('accessToken', res.data.session.access_token);",
+							"    console.log('Saved accessToken to collection variables successfully');",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "01. Setup - Create Active Schedule (for Profile A)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"// Generate a random UUID v4 for the Idempotency-Key header",
+							"var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {",
+							"    var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);",
+							"    return v.toString(16);",
+							"});",
+							"pm.variables.set('setupIdempotencyKey', uuid);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Setup schedule creation returns 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Schedule ID is generated and returned', function () {",
+							"    pm.expect(res.data.schedule_id).to.be.a('string').and.not.empty;",
+							"    pm.expect(res.data.status).to.eql('ACTIVE');",
+							"});",
+							"",
+							"if (res.data && res.data.schedule_id) {",
+							"    pm.collectionVariables.set('activeScheduleId', res.data.schedule_id);",
+							"    console.log('Saved activeScheduleId:', res.data.schedule_id);",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{setupIdempotencyKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Metformin 500mg\",\n    \"instructions\": \"Take 1 tablet with dinner\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"19:00\"],\n        \"start_date\": \"2026-11-10\",\n        \"end_date\": \"2026-11-25\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Prerequisite setup: creates an active medication schedule under Profile A to obtain an active schedule_id for GET tests."
+			}
+		},
+		{
+			"name": "02. Setup - Create Secondary Schedule (for Profile B)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {",
+							"    var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);",
+							"    return v.toString(16);",
+							"});",
+							"pm.variables.set('setupIdempotencyKeyB', uuid);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Secondary schedule creation returns 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"if (res.data && res.data.schedule_id) {",
+							"    pm.collectionVariables.set('profileBScheduleId', res.data.schedule_id);",
+							"    console.log('Saved profileBScheduleId:', res.data.schedule_id);",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{setupIdempotencyKeyB}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Vitamin D3 1000IU\",\n    \"instructions\": \"Take in the morning with water\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{secondaryProfileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{secondaryProfileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Prerequisite setup: creates a schedule under Profile B (also owned by user) to test cross-profile leakage prevention."
+			}
+		},
+		{
+			"name": "03. TC01 - Happy Path: Get Active Schedule Details (200 OK)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"",
+							"pm.test('Standard response envelope matches contract', function () {",
+							"    pm.expect(jsonData).to.have.property('success', true);",
+							"    pm.expect(jsonData).to.have.property('message', 'MEDICATION_SCHEDULE_FOUND');",
+							"    pm.expect(jsonData).to.have.property('data');",
+							"});",
+							"",
+							"pm.test('Schedule details match requested entity', function () {",
+							"    var data = jsonData.data;",
+							"    pm.expect(data.schedule_id).to.eql(pm.collectionVariables.get('activeScheduleId'));",
+							"    pm.expect(data.profile_id).to.eql(pm.collectionVariables.get('profileId'));",
+							"    pm.expect(data.status).to.eql('ACTIVE');",
+							"    pm.expect(data.version).to.be.a('number').and.at.least(1);",
+							"    pm.expect(data.medication_name).to.eql('Metformin 500mg');",
+							"    pm.expect(data.instructions).to.eql('Take 1 tablet with dinner');",
+							"});",
+							"",
+							"pm.test('Recurrence and Effective Period are structured correctly', function () {",
+							"    var data = jsonData.data;",
+							"    pm.expect(data.recurrence).to.be.an('object');",
+							"    pm.expect(data.recurrence.type).to.eql('DAILY');",
+							"    pm.expect(data.recurrence.local_times).to.include('19:00');",
+							"    pm.expect(data.effective_period).to.be.an('object');",
+							"    pm.expect(data.effective_period.start_date).to.eql('2026-11-10');",
+							"    pm.expect(data.effective_period.end_date).to.eql('2026-11-25');",
+							"});",
+							"",
+							"pm.test('Timestamps and Timezone are RFC3339 compliant', function () {",
+							"    var data = jsonData.data;",
+							"    pm.expect(data.timezone).to.eql('Asia/Ho_Chi_Minh');",
+							"    pm.expect(new Date(data.effective_at).toISOString()).to.be.a('string');",
+							"    pm.expect(new Date(data.created_at).toISOString()).to.be.a('string');",
+							"    pm.expect(new Date(data.updated_at).toISOString()).to.be.a('string');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{activeScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{activeScheduleId}}"
+					]
+				},
+				"description": "TC01: Queries details of an active medication schedule. Validates 200 OK, payload schema (screen s28), recurrence rules, effective period, and ISO-8601 timestamps."
+			}
+		},
+		{
+			"name": "04. TC02 - Happy Path: Get Stopped Schedule Details (200 OK)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"",
+							"pm.test('Schedule has STOPPED status', function () {",
+							"    pm.expect(jsonData.success).to.be.true;",
+							"    pm.expect(jsonData.data.status).to.eql('STOPPED');",
+							"    pm.expect(jsonData.data.schedule_id).to.eql(pm.collectionVariables.get('stoppedScheduleId'));",
+							"});",
+							"",
+							"pm.test('Full schedule metadata remains intact when stopped', function () {",
+							"    var data = jsonData.data;",
+							"    pm.expect(data.version).to.be.a('number');",
+							"    pm.expect(data.effective_period.start_date).to.be.a('string');",
+							"    pm.expect(data.recurrence).to.be.an('object');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{stoppedScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{stoppedScheduleId}}"
+					]
+				},
+				"description": "TC02: Verifies that stopped schedules correctly return status STOPPED while maintaining complete historical version and recurrence details."
+			}
+		},
+		{
+			"name": "05. TC03 - Privacy & Access Control: Cross-Profile Schedule Leakage (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found (privacy-preserving)', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"",
+							"pm.test('Error code is RESOURCE_NOT_FOUND', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});",
+							"",
+							"pm.test('Zero cross-profile data leakage: No clue that schedule exists under another profile', function () {",
+							"    pm.expect(jsonData).to.not.have.property('data');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{profileBScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{profileBScheduleId}}"
+					]
+				},
+				"description": "TC03: Requests a schedule that EXISTS in the database but belongs to Profile B, querying through Profile A's URL. The server MUST return 404 RESOURCE_NOT_FOUND to guarantee zero cross-profile data leakage."
+			}
+		},
+		{
+			"name": "06. TC04 - Error Case: Non-existent Schedule ID (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is RESOURCE_NOT_FOUND', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/99999999-9999-4999-8999-999999999999",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"99999999-9999-4999-8999-999999999999"
+					]
+				},
+				"description": "TC04: Tests requesting a completely non-existent schedule UUID under a valid profile. Expects 404 RESOURCE_NOT_FOUND."
+			}
+		},
+		{
+			"name": "07. TC05 - Error Case: Non-existent Profile ID (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is RESOURCE_NOT_FOUND', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/00000000-0000-4000-8000-000000000000/medication-schedules/{{activeScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"00000000-0000-4000-8000-000000000000",
+						"medication-schedules",
+						"{{activeScheduleId}}"
+					]
+				},
+				"description": "TC05: Tests querying a schedule under a non-existent profile ID. Expects 404 RESOURCE_NOT_FOUND."
+			}
+		},
+		{
+			"name": "08. TC06 - Security: Access Denied to Inaccessible Profile (403 Forbidden)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 403 Forbidden', function () {",
+							"    pm.response.to.have.status(403);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is ACCESS_DENIED', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('ACCESS_DENIED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{unauthorizedProfileId}}/medication-schedules/{{activeScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{unauthorizedProfileId}}",
+						"medication-schedules",
+						"{{activeScheduleId}}"
+					]
+				},
+				"description": "TC06: Authenticated user attempts to access a profile owned by a different account. Expects 403 ACCESS_DENIED."
+			}
+		},
+		{
+			"name": "09. TC07 - Security: Missing Authorization Header (401 Unauthorized)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 401 Unauthorized', function () {",
+							"    pm.response.to.have.status(401);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is AUTH_REQUIRED', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('AUTH_REQUIRED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{activeScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{activeScheduleId}}"
+					]
+				},
+				"description": "TC07: Request omitted Bearer token. Expects 401 AUTH_REQUIRED."
+			}
+		},
+		{
+			"name": "10. TC08 - Security: Malformed / Invalid Bearer Token (401 Unauthorized)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 401 Unauthorized', function () {",
+							"    pm.response.to.have.status(401);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code indicates authentication failure', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.be.oneOf(['AUTH_REQUIRED', 'INVALID_TOKEN']);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.invalidpayload.invalidsignature"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{activeScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{activeScheduleId}}"
+					]
+				},
+				"description": "TC08: Sends a corrupted/forged JWT signature. Expects 401 Unauthorized."
+			}
+		},
+		{
+			"name": "11. TC09 - Resilience: Invalid UUID Syntax in Schedule ID (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Returns 404 RESOURCE_NOT_FOUND without DB 500 crash', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/not-a-valid-uuid-syntax",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"not-a-valid-uuid-syntax"
+					]
+				},
+				"description": "TC09: Sends a non-UUID string in scheduleId. Validates that server catches it before Postgres query, preventing SQLSTATE 22P02 error and cleanly returning 404."
+			}
+		},
+		{
+			"name": "12. TC10 - Resilience: Invalid UUID Syntax in Profile ID (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Returns 404 RESOURCE_NOT_FOUND without DB 500 crash', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/invalid-profile-id-syntax/medication-schedules/{{activeScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"invalid-profile-id-syntax",
+						"medication-schedules",
+						"{{activeScheduleId}}"
+					]
+				},
+				"description": "TC10: Sends a non-UUID string in profileId. Validates that server catches it before Postgres query, preventing SQLSTATE 22P02 error and cleanly returning 404."
+			}
+		}
+	]
+}

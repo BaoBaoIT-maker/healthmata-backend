@@ -1,0 +1,227 @@
+{
+	"info": {
+		"_postman_id": "d98e1234-8fa3-4c31-ae20-9c391b82920d",
+		"name": "HealMata - Task P.03.03 Verify Google/Facebook Tokens Server-side",
+		"description": "Postman test suite for Task P.03.03 (HM-SCR-02-BE-03): Server-side token verification, provider subject lookup, allowlist, zero-trust client email, and conflict checks.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		},
+		{
+			"key": "apiPrefix",
+			"value": "/api/v1",
+			"type": "string"
+		},
+		{
+			"key": "googleIdToken",
+			"value": "PASTE_YOUR_REAL_GOOGLE_ID_TOKEN_HERE",
+			"type": "string"
+		},
+		{
+			"key": "facebookAccessToken",
+			"value": "PASTE_YOUR_REAL_FACEBOOK_TOKEN_HERE",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "01. Google Sign-In (Live Google Verification)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "X-Correlation-ID",
+						"value": "22222222-3333-4444-5555-666666666666"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"{{googleIdToken}}\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "social"]
+				},
+				"description": "Sends real Google ID Token to Backend. Backend verifies tokeninfo directly with Google servers, validates audience matches GOOGLE_CLIENT_ID, checks exp/iss/email_verified, and returns session."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.test('Success is true', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.message).to.eql('SOCIAL_SIGN_IN_SUCCESS');",
+							"    pm.expect(res.data.session.access_token).to.not.be.empty;",
+							"    pm.expect(res.data.user.account_status).to.eql('active');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "02. Allowlist - Unsupported Provider (e.g. Twitter/Apple)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"provider\": \"twitter\",\n    \"identity_token\": \"dummy_token_123\",\n    \"platform\": \"android\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "social"]
+				},
+				"description": "Enforces provider allowlist. Only google and facebook are permitted in V1.0."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+							"pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+							"    pm.expect(res.error.message).to.eql('Provider must be google or facebook.');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "03. Security - Invalid or Fake Google Token",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"provider\": \"google\",\n    \"identity_token\": \"fake_tampered_jwt_token.xyz.123\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "social"]
+				},
+				"description": "Tampered or invalid token rejected by Google auth servers. Expects 401 INVALID_PROVIDER_TOKEN."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+							"pm.test('Error code is INVALID_PROVIDER_TOKEN', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('INVALID_PROVIDER_TOKEN');",
+							"    pm.expect(res.error.message).to.eql('Invalid provider token.');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "04. Validation - Missing Identity Token",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"provider\": \"google\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "social"]
+				},
+				"description": "Validation error when identity_token is omitted."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+							"pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "05. Facebook Sign-In (Graph API Verification)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"provider\": \"facebook\",\n    \"identity_token\": \"{{facebookAccessToken}}\",\n    \"platform\": \"android\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "social"]
+				},
+				"description": "Verifies Facebook user access token with Graph API."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Response is received', function () {",
+							"    pm.expect(pm.response.code).to.be.oneOf([200, 401, 409, 422]);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		}
+	]
+}

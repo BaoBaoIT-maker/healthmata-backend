@@ -1,0 +1,901 @@
+{
+	"info": {
+		"_postman_id": "e93c50f4-7a8b-4c0d-9123-5b0f1d3e6a9c",
+		"name": "HealMata - Flow 02 Update Medication Schedule",
+		"description": "Comprehensive Postman test collection for Flow 02: PATCH /v1/profiles/{profileId}/medication-schedules/{scheduleId} (Screens s11-edit, s11-review, s28).\nCovers:\n- Happy Path: Partial update, version increment, and actual effective time reporting\n- Optimistic Concurrency Control (OCC): Stale expected_version rejected with 409 VERSION_CONFLICT\n- Idempotency: Duplicate retry returns cached response; reused key with altered payload returns 409 OPERATION_KEY_REUSED\n- Resource State Conflict: Editing stopped schedule returns 409 RESOURCE_STATE_CONFLICT\n- Access Control: 403 ACCESS_DENIED for unauthorized profiles\n- Privacy Protection: 404 RESOURCE_NOT_FOUND for cross-profile schedules (zero data leakage)\n- Authentication: 401 AUTH_REQUIRED when missing token\n- Resilience: 404 RESOURCE_NOT_FOUND for invalid UUID path parameters (preventing SQLSTATE 22P02)",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		},
+		{
+			"key": "apiPrefix",
+			"value": "/api/v1",
+			"type": "string"
+		},
+		{
+			"key": "accessToken",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "profileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+			"type": "string"
+		},
+		{
+			"key": "secondaryProfileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a99",
+			"type": "string"
+		},
+		{
+			"key": "unauthorizedProfileId",
+			"value": "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22",
+			"type": "string"
+		},
+		{
+			"key": "stoppedScheduleId",
+			"value": "11e5b674-fa54-47ec-bec4-b07c662021c6",
+			"type": "string"
+		},
+		{
+			"key": "scheduleId",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "profileBScheduleId",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "sharedIdempKey",
+			"value": "",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "00. Auth - Sign In Email (Auto-save Access Token)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"test@example.com\",\n    \"password\": \"CorrectPassword123!\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"auth",
+						"sign-in",
+						"email"
+					]
+				},
+				"description": "Authenticates test account and saves access token to {{accessToken}} variable."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Sign in returns 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Response contains valid access token', function () {",
+							"    pm.expect(res.data.session.access_token).to.be.a('string').and.not.empty;",
+							"});",
+							"",
+							"if (res.data && res.data.session && res.data.session.access_token) {",
+							"    pm.collectionVariables.set('accessToken', res.data.session.access_token);",
+							"    console.log('Saved accessToken to collection variables');",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "01. Setup - Create Schedule for Profile A",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {",
+							"    var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);",
+							"    return v.toString(16);",
+							"});",
+							"pm.variables.set('setupIdempKeyA', uuid);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Setup schedule creation returns 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"pm.test('Schedule ID is generated and returned', function () {",
+							"    pm.expect(res.data.schedule_id).to.be.a('string').and.not.empty;",
+							"    pm.expect(res.data.version).to.eql(1);",
+							"});",
+							"",
+							"if (res.data && res.data.schedule_id) {",
+							"    pm.collectionVariables.set('scheduleId', res.data.schedule_id);",
+							"    console.log('Saved scheduleId:', res.data.schedule_id);",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{setupIdempKeyA}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Amlodipine 5mg\",\n    \"instructions\": \"Take 1 tablet after breakfast\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    },\n    \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Prerequisite setup: creates an active medication schedule (version 1) under Profile A."
+			}
+		},
+		{
+			"name": "02. Setup - Create Schedule for Profile B (for Cross-Profile test)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {",
+							"    var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);",
+							"    return v.toString(16);",
+							"});",
+							"pm.variables.set('setupIdempKeyB', uuid);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Secondary schedule creation returns 201 Created', function () {",
+							"    pm.response.to.have.status(201);",
+							"});",
+							"",
+							"var res = pm.response.json();",
+							"if (res.data && res.data.schedule_id) {",
+							"    pm.collectionVariables.set('profileBScheduleId', res.data.schedule_id);",
+							"    console.log('Saved profileBScheduleId:', res.data.schedule_id);",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{setupIdempKeyB}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"medication_name\": \"Profile B Medicine\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"08:00\"],\n        \"start_date\": \"2026-11-10\"\n    }\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{secondaryProfileId}}/medication-schedules",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{secondaryProfileId}}",
+						"medication-schedules"
+					]
+				},
+				"description": "Prerequisite setup: creates a schedule under Profile B to test cross-profile leakage protection."
+			}
+		},
+		{
+			"name": "03. TC01 - Happy Path: Update Schedule (200 OK, Version Increments to 2)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {",
+							"    var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);",
+							"    return v.toString(16);",
+							"});",
+							"pm.variables.set('updateIdempKey1', uuid);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"",
+							"pm.test('Response envelope matches contract', function () {",
+							"    pm.expect(jsonData).to.have.property('success', true);",
+							"    pm.expect(jsonData).to.have.property('message', 'MEDICATION_SCHEDULE_UPDATED');",
+							"    pm.expect(jsonData).to.have.property('data');",
+							"});",
+							"",
+							"pm.test('Version increments to 2 and status remains ACTIVE', function () {",
+							"    var data = jsonData.data;",
+							"    pm.expect(data.schedule_id).to.eql(pm.collectionVariables.get('scheduleId'));",
+							"    pm.expect(data.profile_id).to.eql(pm.collectionVariables.get('profileId'));",
+							"    pm.expect(data.version).to.eql(2);",
+							"    pm.expect(data.status).to.eql('ACTIVE');",
+							"    pm.expect(data.effective_at).to.be.a('string').and.not.empty;",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{updateIdempKey1}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"Take 1 tablet after dinner\",\n    \"recurrence\": {\n        \"type\": \"DAILY\",\n        \"local_times\": [\"20:00\"],\n        \"start_date\": \"2026-11-10\"\n    }\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{scheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{scheduleId}}"
+					]
+				},
+				"description": "TC01: Updates schedule instructions and local_times. Sends expected_version: 1. Expects 200 OK with version: 2 and updated effective_at."
+			}
+		},
+		{
+			"name": "04. TC02 - Optimistic Concurrency: Stale Version Conflict (409 Conflict)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 409 Conflict', function () {",
+							"    pm.response.to.have.status(409);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is VERSION_CONFLICT', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('VERSION_CONFLICT');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"Stale edit attempt\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{scheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{scheduleId}}"
+					]
+				},
+				"description": "TC02: Sends expected_version: 1 when schedule is currently at version 2. Server detects stale version and rejects with 409 VERSION_CONFLICT."
+			}
+		},
+		{
+			"name": "05. TC03a - Idempotency Setup: Apply Mutation with Unique Key (200 OK, Version to 3)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {",
+							"    var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);",
+							"    return v.toString(16);",
+							"});",
+							"pm.collectionVariables.set('sharedIdempKey', uuid);"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Version increments to 3', function () {",
+							"    pm.expect(jsonData.data.version).to.eql(3);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{sharedIdempKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 2,\n    \"medication_name\": \"Amlodipine 10mg\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{scheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{scheduleId}}"
+					]
+				},
+				"description": "TC03a: Applies an update with expected_version: 2 using {{sharedIdempKey}}. Version becomes 3."
+			}
+		},
+		{
+			"name": "06. TC03b - Idempotency Hit: Retry with SAME Key and SAME Body (200 OK Cached)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 200 OK (Cached response)', function () {",
+							"    pm.response.to.have.status(200);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Version remains 3 without duplicate increment', function () {",
+							"    pm.expect(jsonData.data.version).to.eql(3);",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{sharedIdempKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 2,\n    \"medication_name\": \"Amlodipine 10mg\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{scheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{scheduleId}}"
+					]
+				},
+				"description": "TC03b: Retries with the exact SAME {{sharedIdempKey}} and body. Server serves cached response with version 3 without second increment."
+			}
+		},
+		{
+			"name": "07. TC03c - Idempotency Conflict: Reused Key with CHANGED Body (409 Conflict)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 409 Conflict', function () {",
+							"    pm.response.to.have.status(409);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is OPERATION_KEY_REUSED', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('OPERATION_KEY_REUSED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					},
+					{
+						"key": "Idempotency-Key",
+						"value": "{{sharedIdempKey}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 2,\n    \"medication_name\": \"Amlodipine 20mg TAMPERED\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{scheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{scheduleId}}"
+					]
+				},
+				"description": "TC03c: Reuses {{sharedIdempKey}} with altered body. Hash mismatch triggers 409 OPERATION_KEY_REUSED."
+			}
+		},
+		{
+			"name": "08. TC04 - Resource State Conflict: Attempt to Update STOPPED Schedule (409 Conflict)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 409 Conflict', function () {",
+							"    pm.response.to.have.status(409);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is RESOURCE_STATE_CONFLICT', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_STATE_CONFLICT');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"Attempt to edit stopped schedule\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{stoppedScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{stoppedScheduleId}}"
+					]
+				},
+				"description": "TC04: Attempts to edit a schedule that is already STOPPED. Expects 409 RESOURCE_STATE_CONFLICT."
+			}
+		},
+		{
+			"name": "09. TC05 - Security: Access Denied to Unauthorized Profile (403 Forbidden)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 403 Forbidden', function () {",
+							"    pm.response.to.have.status(403);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is ACCESS_DENIED', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('ACCESS_DENIED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"Unauthorized edit\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{unauthorizedProfileId}}/medication-schedules/{{scheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{unauthorizedProfileId}}",
+						"medication-schedules",
+						"{{scheduleId}}"
+					]
+				},
+				"description": "TC05: Attempts to modify a schedule under another user's profile. Expects 403 ACCESS_DENIED."
+			}
+		},
+		{
+			"name": "10. TC06 - Privacy: Cross-Profile Schedule Update (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found (privacy-preserving)', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is RESOURCE_NOT_FOUND', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"Tamper cross-profile\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{profileBScheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{profileBScheduleId}}"
+					]
+				},
+				"description": "TC06: Attempts to edit Profile B's schedule via Profile A's URL. Expects 404 RESOURCE_NOT_FOUND to guarantee zero cross-profile leakage."
+			}
+		},
+		{
+			"name": "11. TC07 - Error Case: Non-existent Schedule ID (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is RESOURCE_NOT_FOUND', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"Non-existent schedule\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/99999999-9999-4999-8999-999999999999",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"99999999-9999-4999-8999-999999999999"
+					]
+				},
+				"description": "TC07: Requests update on a non-existent UUID. Expects 404 RESOURCE_NOT_FOUND."
+			}
+		},
+		{
+			"name": "12. TC08 - Security: Missing Authorization Header (401 Unauthorized)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 401 Unauthorized', function () {",
+							"    pm.response.to.have.status(401);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Error code is AUTH_REQUIRED', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('AUTH_REQUIRED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"No auth\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/{{scheduleId}}",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"{{scheduleId}}"
+					]
+				},
+				"description": "TC08: Sends update without Bearer token. Expects 401 AUTH_REQUIRED."
+			}
+		},
+		{
+			"name": "13. TC09 - Resilience: Invalid UUID Syntax in Path (404 Not Found)",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status code is 404 Not Found', function () {",
+							"    pm.response.to.have.status(404);",
+							"});",
+							"",
+							"var jsonData = pm.response.json();",
+							"pm.test('Returns 404 RESOURCE_NOT_FOUND without DB 500 error', function () {",
+							"    pm.expect(jsonData.success).to.be.false;",
+							"    pm.expect(jsonData.error.code).to.eql('RESOURCE_NOT_FOUND');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "Authorization",
+						"value": "Bearer {{accessToken}}"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"expected_version\": 1,\n    \"instructions\": \"Invalid UUID\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/medication-schedules/not-a-valid-uuid",
+					"host": [
+						"{{baseUrl}}"
+					],
+					"path": [
+						"api",
+						"v1",
+						"profiles",
+						"{{profileId}}",
+						"medication-schedules",
+						"not-a-valid-uuid"
+					]
+				},
+				"description": "TC09: Sends a non-UUID string in scheduleId. Server catches with IsValidUUID upfront and returns 404 cleanly without crashing."
+			}
+		}
+	]
+}

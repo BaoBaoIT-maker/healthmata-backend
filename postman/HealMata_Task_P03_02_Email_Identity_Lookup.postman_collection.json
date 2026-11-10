@@ -1,0 +1,339 @@
+{
+	"info": {
+		"_postman_id": "c87e9123-7fa2-4b21-9d10-8b291a82910c",
+		"name": "HealMata - Task P.03.02 Email Identity & Anti-Enumeration",
+		"description": "Postman test suite for Task P.03.02 (HM-SCR-02-BE-02): Email normalization, lookup, password authentication, anti-user enumeration, timing defense, and account status checks.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		},
+		{
+			"key": "apiPrefix",
+			"value": "/api/v1",
+			"type": "string"
+		}
+	],
+	"item": [
+		{
+			"name": "01. Happy Path - Sign In Active User",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					},
+					{
+						"key": "X-Correlation-ID",
+						"value": "11111111-2222-3333-4444-555555555555"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"test@example.com\",\n    \"password\": \"CorrectPassword123!\",\n    \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "email"]
+				},
+				"description": "Valid credentials for active user in database. Expects 200 OK and valid session payload."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.test('Success is true', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.message).to.eql('SIGN_IN_SUCCESS');",
+							"    pm.expect(res.data.user.email).to.eql('test@example.com');",
+							"    pm.expect(res.data.user.account_status).to.eql('active');",
+							"    pm.expect(res.data.session.access_token).to.not.be.empty;",
+							"});",
+							"pm.test('X-Correlation-ID is preserved', function () {",
+							"    pm.response.to.have.header('X-Correlation-ID');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "02. Happy Path - Email Normalization (Uppercase & Trim Spaces)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"   MAI@EXAMPLE.COM   \",\n    \"password\": \"CorrectPassword123!\",\n    \"platform\": \"android\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "email"]
+				},
+				"description": "Tests Section 7 normalization. Backend trims whitespace and matches case-insensitively."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK (Normalized Successfully)', function () { pm.response.to.have.status(200); });",
+							"pm.test('Returned email is normalized to lowercase without spaces', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.data.user.email).to.eql('mai@example.com');",
+							"    pm.expect(res.data.user.account_status).to.eql('active');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "03. Anti-Enumeration - Wrong Password",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"test@example.com\",\n    \"password\": \"WrongPassword999!\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "email"]
+				},
+				"description": "User exists, but password is wrong. Expects 401 INVALID_CREDENTIALS."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+							"pm.test('Error code is INVALID_CREDENTIALS', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('INVALID_CREDENTIALS');",
+							"    pm.expect(res.error.message).to.eql('Unable to log in. Check your details or try again.');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "04. Anti-Enumeration - Non-Existent Email",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"nobody_exists_in_database@example.com\",\n    \"password\": \"WrongPassword999!\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "email"]
+				},
+				"description": "User does NOT exist in database. Must return identical 401 code and message to prevent user enumeration."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+							"pm.test('Error code and message are identical to wrong password case', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('INVALID_CREDENTIALS');",
+							"    pm.expect(res.error.message).to.eql('Unable to log in. Check your details or try again.');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "05. Account Status - Disabled Account",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"disabled@example.com\",\n    \"password\": \"disabled_account\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "email"]
+				},
+				"description": "User exists and password matches, but account status is disabled. Expects 403 ACCOUNT_DISABLED."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 403 Forbidden', function () { pm.response.to.have.status(403); });",
+							"pm.test('Error code is ACCOUNT_DISABLED', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('ACCOUNT_DISABLED');",
+							"    pm.expect(res.error.message).to.eql('This account has been disabled. Please contact support.');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "06. Input Validation - Missing Password",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"test@example.com\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "email"]
+				},
+				"description": "Validation error when password field is omitted."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+							"pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "07. Input Validation - Invalid Email Format",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"not-a-valid-email\",\n    \"password\": \"CorrectPassword123!\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "sign-in", "email"]
+				},
+				"description": "Validation error when email syntax is invalid."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+							"pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(false);",
+							"    pm.expect(res.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "08. Anti-Enumeration - Account Recovery (Generic 200)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n    \"email\": \"unregistered_random_user@example.com\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/recovery",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "v1", "auth", "recovery"]
+				},
+				"description": "Verifies that account recovery endpoint returns 200 generic message even for non-existent emails."
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.test('Returns generic confirmation message', function () {",
+							"    var res = pm.response.json();",
+							"    pm.expect(res.success).to.eql(true);",
+							"    pm.expect(res.message).to.eql('RECOVERY_INSTRUCTIONS_SENT');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		}
+	]
+}

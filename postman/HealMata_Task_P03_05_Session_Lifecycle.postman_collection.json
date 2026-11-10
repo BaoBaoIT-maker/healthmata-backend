@@ -1,0 +1,656 @@
+{
+  "info": {
+    "name": "HealMata — P.03.05 Session Lifecycle & Auth Protections (HM-SCR-02-BE-05)",
+    "description": "Tests for JWT issuance, refresh token rotation, reuse detection, rate limiting, RequireAuth middleware, and Correlation-ID header.\n\n## Setup\n1. Import collection + environment `HealMata_Local`\n2. Set `email` and `password` variables to a valid account in your local DB\n3. Run folder in order: sign-in → session-restore → rate-limit → middleware\n\n## Kết quả mong muốn\nMỗi request có tab Tests mô tả assertion chi tiết.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url",          "value": "http://localhost:8080/api/v1", "type": "string" },
+    { "key": "email",             "value": "test@example.com",             "type": "string" },
+    { "key": "password",          "value": "CorrectPassword123!",          "type": "string" },
+    { "key": "access_token",      "value": "",                             "type": "string" },
+    { "key": "refresh_token",     "value": "",                             "type": "string" },
+    { "key": "old_refresh_token", "value": "",                             "type": "string" },
+    { "key": "correlation_id",    "value": "",                             "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "item": [
+        {
+          "name": "1.1 GET /auth/health → 200 AUTH_HEALTH_OK + X-Correlation-ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 200",
+                  "// - body.success = true",
+                  "// - body.message = 'AUTH_HEALTH_OK'",
+                  "// - body.data.status = 'ok'",
+                  "// - Header X-Correlation-ID luôn có mặt (contract requirement BE-05)",
+                  "",
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test('success = true', () => {",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.success).to.be.true;",
+                  "});",
+                  "",
+                  "pm.test('message = AUTH_HEALTH_OK', () => {",
+                  "    pm.expect(pm.response.json().message).to.eql('AUTH_HEALTH_OK');",
+                  "});",
+                  "",
+                  "pm.test('data.status = ok', () => {",
+                  "    pm.expect(pm.response.json().data.status).to.eql('ok');",
+                  "});",
+                  "",
+                  "pm.test('X-Correlation-ID header có mặt', () => {",
+                  "    pm.expect(pm.response.headers.get('X-Correlation-ID')).to.not.be.empty;",
+                  "    pm.collectionVariables.set('correlation_id', pm.response.headers.get('X-Correlation-ID'));",
+                  "});",
+                  "",
+                  "pm.test('X-Correlation-ID là UUID v4 format', () => {",
+                  "    const uuid = pm.response.headers.get('X-Correlation-ID');",
+                  "    const uuidV4Regex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;",
+                  "    pm.expect(uuid).to.match(uuidV4Regex);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/auth/health", "host": ["{{base_url}}"], "path": ["auth", "health"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Email Sign-In",
+      "item": [
+        {
+          "name": "2.1 Happy Path → 200 SIGN_IN_SUCCESS + JWT tokens",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 200",
+                  "// - body.message = 'SIGN_IN_SUCCESS'",
+                  "// - body.data.session.access_token: JWT string (header.payload.signature)",
+                  "// - body.data.session.refresh_token: 64-char hex string",
+                  "// - body.data.session.token_type = 'Bearer'",
+                  "// - body.data.session.expires_in = 900 (15 phút)",
+                  "// - body.data.user.account_status = 'active'",
+                  "// - access_token và refresh_token được lưu vào collection variables",
+                  "",
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test('message = SIGN_IN_SUCCESS', () => {",
+                  "    pm.expect(pm.response.json().message).to.eql('SIGN_IN_SUCCESS');",
+                  "});",
+                  "",
+                  "pm.test('session.token_type = Bearer', () => {",
+                  "    pm.expect(pm.response.json().data.session.token_type).to.eql('Bearer');",
+                  "});",
+                  "",
+                  "pm.test('session.expires_in = 900 (15 phút)', () => {",
+                  "    pm.expect(pm.response.json().data.session.expires_in).to.eql(900);",
+                  "});",
+                  "",
+                  "pm.test('access_token là JWT 3 phần (header.payload.sig)', () => {",
+                  "    const token = pm.response.json().data.session.access_token;",
+                  "    pm.expect(token.split('.').length).to.eql(3);",
+                  "});",
+                  "",
+                  "pm.test('refresh_token là 64-char hex string', () => {",
+                  "    const rt = pm.response.json().data.session.refresh_token;",
+                  "    pm.expect(rt).to.match(/^[0-9a-f]{64}$/);",
+                  "});",
+                  "",
+                  "pm.test('user.account_status = active', () => {",
+                  "    pm.expect(pm.response.json().data.user.account_status).to.eql('active');",
+                  "});",
+                  "",
+                  "pm.test('user.id không rỗng', () => {",
+                  "    pm.expect(pm.response.json().data.user.id).to.not.be.empty;",
+                  "});",
+                  "",
+                  "pm.test('X-Correlation-ID header có mặt', () => {",
+                  "    pm.expect(pm.response.headers.get('X-Correlation-ID')).to.not.be.empty;",
+                  "});",
+                  "",
+                  "// Lưu tokens vào variables để dùng ở các request tiếp theo",
+                  "const data = pm.response.json().data;",
+                  "pm.collectionVariables.set('access_token', data.session.access_token);",
+                  "pm.collectionVariables.set('refresh_token', data.session.refresh_token);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "idem-signin-001" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"device_id\": \"device-postman-001\",\n  \"platform\": \"web\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "2.2 Sai mật khẩu → 401 INVALID_CREDENTIALS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 401",
+                  "// - body.error.code = 'INVALID_CREDENTIALS'",
+                  "// - Message KHÔNG được tiết lộ email có tồn tại hay không (anti-enumeration)",
+                  "// - KHÔNG có access_token hay refresh_token trong response",
+                  "",
+                  "pm.test('Status 401', () => pm.response.to.have.status(401));",
+                  "",
+                  "pm.test('error.code = INVALID_CREDENTIALS', () => {",
+                  "    pm.expect(pm.response.json().error.code).to.eql('INVALID_CREDENTIALS');",
+                  "});",
+                  "",
+                  "pm.test('Không có token trong response (anti-credential-leak)', () => {",
+                  "    const body = JSON.stringify(pm.response.json());",
+                  "    pm.expect(body).to.not.include('access_token');",
+                  "    pm.expect(body).to.not.include('refresh_token');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"totally_wrong_password_xyz\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "2.3 Email không tồn tại → 401 INVALID_CREDENTIALS (anti-enumeration)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 401 (KHÔNG phải 404 — tránh tiết lộ email tồn tại hay không)",
+                  "// - body.error.code = 'INVALID_CREDENTIALS' (giống hệt sai mật khẩu)",
+                  "// - Thời gian phản hồi > 25ms (bcrypt dummy hash đang chạy để cân bằng timing)",
+                  "",
+                  "pm.test('Status 401 — KHÔNG phải 404', () => pm.response.to.have.status(401));",
+                  "",
+                  "pm.test('error.code = INVALID_CREDENTIALS (anti-enumeration)', () => {",
+                  "    pm.expect(pm.response.json().error.code).to.eql('INVALID_CREDENTIALS');",
+                  "});",
+                  "",
+                  "pm.test('Response time > 25ms (bcrypt timing equalization)', () => {",
+                  "    pm.expect(pm.response.responseTime).to.be.above(25);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"nobody_exists_healmata_test_xyz@nowhere.com\",\n  \"password\": \"any_password_123\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "2.4 Request body thiếu field → 400 AUTH_VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 400",
+                  "// - body.error.code = 'AUTH_VALIDATION_ERROR'",
+                  "",
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('error.code = AUTH_VALIDATION_ERROR', () => {",
+                  "    pm.expect(pm.response.json().error.code).to.eql('AUTH_VALIDATION_ERROR');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Session Restore (Token Rotation)",
+      "item": [
+        {
+          "name": "3.1 Happy Path → 200 SESSION_RESTORED + token mới (rotation)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// Lưu lại refresh_token cũ để test reuse detection ở bước 3.3",
+                  "const oldRT = pm.collectionVariables.get('refresh_token');",
+                  "pm.collectionVariables.set('old_refresh_token', oldRT);"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 200",
+                  "// - body.message = 'SESSION_RESTORED'",
+                  "// - session.access_token MỚI (khác token cũ)",
+                  "// - session.refresh_token MỚI và KHÁC refresh_token cũ (token rotation)",
+                  "// - body.data.user chứa id, email, account_status",
+                  "// - Old refresh token phải bị revoke (kiểm tra ở 3.3)",
+                  "",
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test('message = SESSION_RESTORED', () => {",
+                  "    pm.expect(pm.response.json().message).to.eql('SESSION_RESTORED');",
+                  "});",
+                  "",
+                  "pm.test('access_token trả về là JWT 3 phần', () => {",
+                  "    const tok = pm.response.json().data.session.access_token;",
+                  "    pm.expect(tok.split('.').length).to.eql(3);",
+                  "});",
+                  "",
+                  "pm.test('refresh_token MỚI — token rotation đã xảy ra', () => {",
+                  "    const newRT = pm.response.json().data.session.refresh_token;",
+                  "    const oldRT = pm.collectionVariables.get('old_refresh_token');",
+                  "    pm.expect(newRT).to.not.eql(oldRT);",
+                  "    pm.expect(newRT).to.match(/^[0-9a-f]{64}$/);",
+                  "});",
+                  "",
+                  "pm.test('user.account_status = active', () => {",
+                  "    pm.expect(pm.response.json().data.user.account_status).to.eql('active');",
+                  "});",
+                  "",
+                  "// Lưu tokens mới",
+                  "const data = pm.response.json().data;",
+                  "pm.collectionVariables.set('access_token', data.session.access_token);",
+                  "pm.collectionVariables.set('refresh_token', data.session.refresh_token);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\",\n  \"device_id\": \"device-postman-001\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/session/restore", "host": ["{{base_url}}"], "path": ["auth", "session", "restore"] }
+          }
+        },
+        {
+          "name": "3.2 Dùng lại refresh_token đã rotate → 401 SESSION_REVOKED + revoke all sessions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn (Reuse Detection — Spec BE-05):",
+                  "// - HTTP 401",
+                  "// - body.error.code = 'SESSION_REVOKED'",
+                  "// - Toàn bộ sessions của user bị revoke ngay lập tức",
+                  "//   (các request sau với refresh_token mới cũng sẽ thất bại nếu server revoke all)",
+                  "// - KHÔNG trả về token mới",
+                  "",
+                  "pm.test('Status 401', () => pm.response.to.have.status(401));",
+                  "",
+                  "pm.test('error.code = SESSION_REVOKED', () => {",
+                  "    pm.expect(pm.response.json().error.code).to.eql('SESSION_REVOKED');",
+                  "});",
+                  "",
+                  "pm.test('Không có token trong response', () => {",
+                  "    const body = JSON.stringify(pm.response.json());",
+                  "    pm.expect(body).to.not.include('access_token');",
+                  "    pm.expect(body).to.not.include('refresh_token');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{old_refresh_token}}\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/session/restore", "host": ["{{base_url}}"], "path": ["auth", "session", "restore"] }
+          }
+        },
+        {
+          "name": "3.3 Token không tồn tại / đã hết hạn → 401 SESSION_EXPIRED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 401",
+                  "// - body.error.code = 'SESSION_EXPIRED'",
+                  "// - KHÔNG phân biệt 'token không tồn tại' vs 'token hết hạn' (anti-enumeration)",
+                  "",
+                  "pm.test('Status 401', () => pm.response.to.have.status(401));",
+                  "",
+                  "pm.test('error.code = SESSION_EXPIRED', () => {",
+                  "    pm.expect(pm.response.json().error.code).to.eql('SESSION_EXPIRED');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/session/restore", "host": ["{{base_url}}"], "path": ["auth", "session", "restore"] }
+          }
+        },
+        {
+          "name": "3.4 Body thiếu refresh_token → 400 AUTH_VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 400",
+                  "// - body.error.code = 'AUTH_VALIDATION_ERROR'",
+                  "",
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('error.code = AUTH_VALIDATION_ERROR', () => {",
+                  "    pm.expect(pm.response.json().error.code).to.eql('AUTH_VALIDATION_ERROR');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_id\": \"some-device\"\n}"
+            },
+            "url": { "raw": "{{base_url}}/auth/session/restore", "host": ["{{base_url}}"], "path": ["auth", "session", "restore"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Rate Limiting — Brute Force Protection",
+      "item": [
+        {
+          "name": "4.1 [1/5] Sign-in request 1 → 200 OK",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status 200 (request 1/5 trong window)', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"ratelimit_probe@nowhere.com\",\n  \"password\": \"wrong\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "4.2 [2/5] Sign-in request 2 → 200 OK",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status 200 (request 2/5)', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"ratelimit_probe@nowhere.com\",\n  \"password\": \"wrong\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "4.3 [3/5] Sign-in request 3 → 200 OK",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status 200 (request 3/5)', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"ratelimit_probe@nowhere.com\",\n  \"password\": \"wrong\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "4.4 [4/5] Sign-in request 4 → 200 OK",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status 200 (request 4/5)', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"ratelimit_probe@nowhere.com\",\n  \"password\": \"wrong\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "4.5 [5/5] Sign-in request 5 → 200 OK",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status 200 (request 5/5 — đúng ngưỡng)', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"ratelimit_probe@nowhere.com\",\n  \"password\": \"wrong\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        },
+        {
+          "name": "4.6 [6+] Request vượt ngưỡng → 429 RATE_LIMITED + Retry-After header",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 429 Too Many Requests",
+                  "// - body.error.code = 'RATE_LIMITED'",
+                  "// - Header Retry-After: <số giây> (số giây còn lại trong window)",
+                  "// - Message KHÔNG tiết lộ email có tồn tại hay không (anti-enumeration giữ nguyên)",
+                  "// - Giới hạn áp dụng by-IP, không phân biệt email nào được dùng",
+                  "",
+                  "pm.test('Status 429 Too Many Requests', () => pm.response.to.have.status(429));",
+                  "",
+                  "pm.test('error.code = RATE_LIMITED', () => {",
+                  "    pm.expect(pm.response.json().error.code).to.eql('RATE_LIMITED');",
+                  "});",
+                  "",
+                  "pm.test('Retry-After header có mặt và là số dương', () => {",
+                  "    const retryAfter = pm.response.headers.get('Retry-After');",
+                  "    pm.expect(retryAfter).to.not.be.empty;",
+                  "    pm.expect(parseInt(retryAfter)).to.be.above(0);",
+                  "});",
+                  "",
+                  "pm.test('X-Correlation-ID vẫn có trên response 429', () => {",
+                  "    pm.expect(pm.response.headers.get('X-Correlation-ID')).to.not.be.empty;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"ratelimit_probe@nowhere.com\",\n  \"password\": \"wrong\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/sign-in/email", "host": ["{{base_url}}"], "path": ["auth", "sign-in", "email"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Account Recovery",
+      "item": [
+        {
+          "name": "5.1 Email tồn tại → 200 RECOVERY_INSTRUCTIONS_SENT (anti-enumeration)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 200 — BẤT KỂ email có tồn tại hay không",
+                  "// - body.message = 'RECOVERY_INSTRUCTIONS_SENT'",
+                  "// - body.data.delivery_channel = 'email'",
+                  "// - body.data.resend_available_in_seconds = 60",
+                  "",
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('message = RECOVERY_INSTRUCTIONS_SENT', () => {",
+                  "    pm.expect(pm.response.json().message).to.eql('RECOVERY_INSTRUCTIONS_SENT');",
+                  "});",
+                  "pm.test('data.delivery_channel = email', () => {",
+                  "    pm.expect(pm.response.json().data.delivery_channel).to.eql('email');",
+                  "});",
+                  "pm.test('data.resend_available_in_seconds = 60', () => {",
+                  "    pm.expect(pm.response.json().data.resend_available_in_seconds).to.eql(60);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/recovery", "host": ["{{base_url}}"], "path": ["auth", "recovery"] }
+          }
+        },
+        {
+          "name": "5.2 Email KHÔNG tồn tại → 200 RECOVERY_INSTRUCTIONS_SENT (anti-enumeration)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - HTTP 200 — GIỐNG HỆT response khi email tồn tại",
+                  "// - Không thể phân biệt email có trong DB hay không từ response này",
+                  "",
+                  "pm.test('Status 200 (GIỐNG HỆT khi email tồn tại — anti-enumeration)', () => pm.response.to.have.status(200));",
+                  "pm.test('message = RECOVERY_INSTRUCTIONS_SENT', () => {",
+                  "    pm.expect(pm.response.json().message).to.eql('RECOVERY_INSTRUCTIONS_SENT');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"nonexistent_user_xyz@nobody.nowhere\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/recovery", "host": ["{{base_url}}"], "path": ["auth", "recovery"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Correlation-ID Contract",
+      "item": [
+        {
+          "name": "6.1 Gửi X-Correlation-ID → server echo lại đúng giá trị",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - Server echo lại X-Correlation-ID mà client gửi lên (không generate mới)",
+                  "// - Nếu client KHÔNG gửi → server tự generate UUID v4",
+                  "",
+                  "pm.test('X-Correlation-ID trong response = giá trị client gửi lên', () => {",
+                  "    const sent = 'my-trace-id-12345-abcde';",
+                  "    const received = pm.response.headers.get('X-Correlation-ID');",
+                  "    pm.expect(received).to.eql(sent);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Correlation-ID", "value": "my-trace-id-12345-abcde" }
+            ],
+            "url": { "raw": "{{base_url}}/auth/health", "host": ["{{base_url}}"], "path": ["auth", "health"] }
+          }
+        },
+        {
+          "name": "6.2 Không gửi X-Correlation-ID → server tự generate UUID v4",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Kết quả mong muốn:",
+                  "// - Server tự sinh X-Correlation-ID dạng UUID v4",
+                  "// - Mỗi request nhận một ID khác nhau (không cố định)",
+                  "",
+                  "pm.test('X-Correlation-ID được tự sinh — UUID v4 format', () => {",
+                  "    const corrId = pm.response.headers.get('X-Correlation-ID');",
+                  "    pm.expect(corrId).to.not.be.empty;",
+                  "    pm.expect(corrId).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/auth/health", "host": ["{{base_url}}"], "path": ["auth", "health"] }
+          }
+        }
+      ]
+    }
+  ]
+}
