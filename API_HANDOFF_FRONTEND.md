@@ -17,15 +17,39 @@
 
 | Mục | Thông tin |
 | :--- | :--- |
-| **Live Base URL** | `https://healthmata-api.onrender.com/api/v1` |
+| **Live Base URL** | `https://healthmata-api.onrender.com/api/v1` *(hoặc `https://healthmata-api.onrender.com/v1`)* |
 | **Content-Type** | `application/json` (cho toàn bộ request có body) |
 | **Authentication Header** | `Authorization: Bearer <access_token>` (dành cho API yêu cầu xác thực) |
 | **Tracking Header (Khuyên dùng)** | `X-Correlation-ID: <UUID>` (Client tự sinh hoặc nhận từ response của server để truy vết lỗi) |
+| **CORS Policy** | **Đã kích hoạt cho mọi nguồn (`*`)** để phục vụ test đa nền tảng (Web Browser, React Native Web, Mobile Simulator). Hỗ trợ đầy đủ Preflight `OPTIONS` (trả về `204 No Content`). Khi lên production chính thức sẽ khóa lại theo domain frontend cụ thể. |
 | **Chính sách lưu Token** | Mobile **bắt buộc** lưu `access_token` và `refresh_token` trong **Secure Storage** (iOS Keychain / Android EncryptedSharedPreferences). Tuyệt đối không lưu plaintext trong `AsyncStorage`. |
+
+> [!NOTE] **Lưu ý Hiện tượng "Cold Start" (Render Cloud Free/Starter):**  
+> Server backend trên Render sẽ tự động tạm "ngủ" (spin down) nếu không nhận được request nào trong vòng 15 phút. Khi Frontend gửi request đầu tiên sau thời gian ngủ, Render sẽ mất khoảng **30 – 50 giây** để khởi động lại container. Các request tiếp theo sẽ phản hồi tức thì (< 200ms). Vui lòng kiên nhẫn ở request đầu tiên!
 
 ---
 
-## 2. Tài khoản Test có sẵn trên Render Database
+## 2. Bộ Test Postman Collections có sẵn trong Repository
+
+Trong thư mục [`/postman`](./postman) của mã nguồn backend đã có sẵn **6 bộ Postman Collections** chuẩn chỉnh, tích hợp sẵn script tự động lưu Token và sinh `Idempotency-Key`:
+
+| Tên File Collection | Mô tả nội dung kiểm thử |
+| :--- | :--- |
+| `HealMata_Auth_Contract.postman_collection.json` | Toàn bộ Flow 01: Đăng nhập Email, Social, Session Restore, Account Linking, Rate Limit |
+| `HealMata_Flow_02_Create_Medication_Schedule.postman_collection.json` | Flow 02: Tạo lịch uống thuốc mới (Daily, Weekdays, One-Time, Fallback Timezone) |
+| `HealMata_Flow_02_Get_Medication_Schedule.postman_collection.json` | Flow 02: Lấy chi tiết lịch (Active, Stopped, Chặn rò rỉ dữ liệu chéo profile) |
+| `HealMata_Flow_02_List_Medication_Schedules.postman_collection.json` | Flow 02: Lấy danh sách lịch thuốc có phân trang (`page`, `limit`) & lọc theo `status` |
+| `HealMata_Flow_02_Update_Medication_Schedule.postman_collection.json` | Flow 02: Cập nhật thông tin lịch thuốc (Kiểm soát xung đột OCC & Idempotency) |
+| `HealMata_Flow_02_Stop_Medication_Schedule.postman_collection.json` | Flow 02: Dừng lịch uống thuốc trong app (Popup HM-POP-04, bảo tồn lịch sử) |
+
+> [!TIP] **Cấu hình Biến Môi Trường (Collection Variables) trong Postman:**  
+> - **`baseUrl`**: `https://healthmata-api.onrender.com` *(Lưu ý: **KHÔNG** điền đuôi `/api/v1` vào biến này, vì các request trong collection đã được ghép sẵn `{{apiPrefix}}` hoặc `/v1`)*.  
+> - **`apiPrefix`**: `/api/v1`  
+> - Sau khi cấu hình, chỉ cần chạy request `00. Auth - Sign In Email` là token sẽ tự động được lưu để chạy toàn bộ các test case tiếp theo.
+
+---
+
+## 3. Tài khoản Test có sẵn trên Render Database
 
 Hệ thống đã nạp sẵn các tài khoản mẫu trong cơ sở dữ liệu để Frontend test ngay:
 
@@ -37,9 +61,9 @@ Hệ thống đã nạp sẵn các tài khoản mẫu trong cơ sở dữ liệu
 
 ---
 
-## 3. Khung Định dạng Response Chuẩn (Envelope Format)
+## 4. Khung Định dạng Response Chuẩn (Envelope Format)
 
-### 3.1. Phản hồi Thành công (Success Envelope)
+### 4.1. Phản hồi Thành công (Success Envelope)
 ```json
 {
   "success": true,
@@ -48,7 +72,7 @@ Hệ thống đã nạp sẵn các tài khoản mẫu trong cơ sở dữ liệu
 }
 ```
 
-### 3.2. Phản hồi Thất bại (Error Envelope)
+### 4.2. Phản hồi Thất bại (Error Envelope)
 ```json
 {
   "success": false,
@@ -61,7 +85,7 @@ Hệ thống đã nạp sẵn các tài khoản mẫu trong cơ sở dữ liệu
 
 ---
 
-## 4. Chi tiết các API Endpoints
+## 5. Chi tiết các API Endpoints
 
 ### 4.1. Health Check (Kiểm tra trạng thái Server)
 - **Method:** `GET`
@@ -271,7 +295,7 @@ Gọi khi Access Token hết hạn (khi app nhận lỗi `401` từ các API ngh
 
 ---
 
-## 5. Bảng Tổng hợp Mã Lỗi Chuẩn Hóa (Error Codes Reference)
+## 6. Bảng Tổng hợp Mã Lỗi Chuẩn Hóa (Error Codes Reference)
 
 | Error Code | HTTP Status | Ý nghĩa & Hướng dẫn xử lý cho Frontend |
 | :--- | :---: | :--- |
@@ -319,7 +343,20 @@ Gọi khi Access Token hết hạn (khi app nhận lỗi `401` từ các API ngh
 
 ---
 
-## 2. Chi tiết các API Endpoints (Flow 02)
+## 2. Dữ liệu Hồ Sơ & Lịch Thuốc Mẫu có sẵn trên Render Database
+
+Hệ thống cơ sở dữ liệu trên Render đã được seed sẵn các hồ sơ và lịch thuốc mẫu để Frontend kiểm thử ngay các luồng nghiệp vụ mà không cần tự tạo dữ liệu phức tạp:
+
+| Dữ liệu | Giá trị ID (UUID) | Thuộc tài khoản | Mục đích sử dụng cho Frontend |
+| :--- | :--- | :---: | :--- |
+| **Profile ID chính (Profile A)** | `a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11` | `test@example.com` | Hồ sơ chính (*Test Patient Mai*). Sử dụng làm `{profileId}` cho các API: Tạo lịch mới, Lấy danh sách, Sửa lịch, Dừng lịch. |
+| **Profile ID phụ (Profile B)** | `a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a99` | `test@example.com` | Hồ sơ thứ 2 của cùng người dùng (*Profile B*). Dùng để test tính năng chuyển đổi hồ sơ trên app và kiểm tra lọc danh sách không bị lẫn lộn. |
+| **Profile ID của người khác** | `b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22` | `other_user@example.com` | Hồ sơ thuộc người dùng khác. Sử dụng để test bảo mật: nếu dùng token của `test@example.com` mà gọi vào ID này sẽ nhận đúng mã lỗi `403 ACCESS_DENIED`. |
+| **Schedule ID đã dừng sẵn** | `11e5b674-fa54-47ec-bec4-b07c662021c6` | `test@example.com` | Lịch thuốc mẫu đã ở trạng thái `STOPPED` (*Viên uống bổ não ngày làm việc*). Dùng để FE test giao diện màn hình s28 hiển thị lịch đã dừng và disable nút dừng. |
+
+---
+
+## 3. Chi tiết các API Endpoints (Flow 02)
 
 ### 2.1. Tạo Lịch Uống Thuốc Mới
 Tạo lịch uống thuốc mới cho một hồ sơ bệnh nhân, tự động sinh các liều uống dự kiến (Dose Occurrences) trong 30 ngày tới.
@@ -546,7 +583,7 @@ Dừng một lịch thuốc đang hiệu lực. Hệ thống sẽ chuyển trạ
 
 ---
 
-## 3. Bảng Mã Lỗi Chuẩn Hóa của Module Thuốc (Medication Error Codes)
+## 4. Bảng Mã Lỗi Chuẩn Hóa của Module Thuốc (Medication Error Codes)
 
 | Error Code | HTTP Status | Nguyên nhân | Hướng dẫn xử lý cho Frontend |
 | :--- | :---: | :--- | :--- |

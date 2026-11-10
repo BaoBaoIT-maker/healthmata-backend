@@ -34,6 +34,7 @@ func main() {
 	}
 
 	router := gin.Default()
+	router.Use(middleware.CORS())
 	router.Use(middleware.CorrelationID())
 
 	// Mount versioned API routes under cfg.APIPrefix (e.g. /api/v1)
