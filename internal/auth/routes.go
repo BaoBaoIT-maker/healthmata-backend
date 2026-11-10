@@ -17,6 +17,7 @@ import (
 const (
 	RouteGroupPrefix        = "/auth"
 	HealthRoutePath         = "/health"
+	RootHealthRoutePath     = "/"
 	SignInEmailRoutePath    = "/sign-in/email"
 	SignInSocialRoutePath   = "/sign-in/social"
 	RecoveryRoutePath       = "/recovery"
@@ -40,6 +41,9 @@ func RegisterRoutesWithMiddleware(
 	rateLimiter gin.HandlerFunc,
 	authMW gin.HandlerFunc,
 ) {
+	// Mount root health check reusing authHandler.Health (enables GET / and GET /api/v1 health probes)
+	router.GET(RootHealthRoutePath, authHandler.Health)
+
 	authGroup := router.Group(RouteGroupPrefix)
 	{
 		authGroup.GET(HealthRoutePath, authHandler.Health)
@@ -61,13 +65,15 @@ func RegisterRoutesWithMiddleware(
 }
 
 // InitModule wires the auth repository, strategies, service, and handler layers using the provided DB connection pool and config.
-func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) {
+func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) *handler.AuthHandler {
 	repo := repository.NewAuthRepository(db)
 	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, cfg.FacebookAppID, cfg.FacebookAppSecret, nil)
 	svc := service.NewAuthService(repo, strategies, cfg.JWTSecret, cfg.JWTAccessExpiry, cfg.JWTRefreshExpiry)
 	rateLimiter := middleware.RateLimitMiddleware(DefaultRateLimitRequests, DefaultRateLimitWindow)
 	authMW := middleware.RequireAuth(cfg.JWTSecret, repo)
-	RegisterRoutesWithMiddleware(router, handler.NewAuthHandler(svc), rateLimiter, authMW)
+	h := handler.NewAuthHandler(svc)
+	RegisterRoutesWithMiddleware(router, h, rateLimiter, authMW)
+	return h
 }
 
 // InitModuleWithService allows mounting routes with a custom AuthService (supports Dependency Inversion in tests).

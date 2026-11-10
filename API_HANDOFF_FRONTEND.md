@@ -17,7 +17,7 @@
 
 | Mục | Thông tin |
 | :--- | :--- |
-| **Live Base URL** | `https://healthmata-api.onrender.com/api/v1` *(hoặc `https://healthmata-api.onrender.com/v1`)* |
+| **Live Base URL** | `https://healthmata-api.onrender.com/api/v1` |
 | **Content-Type** | `application/json` (cho toàn bộ request có body) |
 | **Authentication Header** | `Authorization: Bearer <access_token>` (dành cho API yêu cầu xác thực) |
 | **Tracking Header (Khuyên dùng)** | `X-Correlation-ID: <UUID>` (Client tự sinh hoặc nhận từ response của server để truy vết lỗi) |
@@ -43,7 +43,7 @@ Trong thư mục [`/postman`](./postman) của mã nguồn backend đã có sẵ
 | `HealMata_Flow_02_Stop_Medication_Schedule.postman_collection.json` | Flow 02: Dừng lịch uống thuốc trong app (Popup HM-POP-04, bảo tồn lịch sử) |
 
 > [!TIP] **Cấu hình Biến Môi Trường (Collection Variables) trong Postman:**  
-> - **`baseUrl`**: `https://healthmata-api.onrender.com` *(Lưu ý: **KHÔNG** điền đuôi `/api/v1` vào biến này, vì các request trong collection đã được ghép sẵn `{{apiPrefix}}` hoặc `/v1`)*.  
+> - **`baseUrl`**: `https://healthmata-api.onrender.com` *(Lưu ý: **KHÔNG** điền đuôi `/api/v1` vào biến này, vì các request trong collection đã được ghép sẵn biến `{{apiPrefix}}`)*.  
 > - **`apiPrefix`**: `/api/v1`  
 > - Sau khi cấu hình, chỉ cần chạy request `00. Auth - Sign In Email` là token sẽ tự động được lưu để chạy toàn bộ các test case tiếp theo.
 

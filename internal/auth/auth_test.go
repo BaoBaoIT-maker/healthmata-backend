@@ -388,6 +388,27 @@ func TestAuthHealthRoute(t *testing.T) {
 	}
 }
 
+// TestAuthRootHealthRoute verifies GET / reuses auth health check.
+func TestAuthRootHealthRoute(t *testing.T) {
+	router := setupTestRouter()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d", http.StatusOK, rec.Code)
+	}
+
+	var resp response.SuccessResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	data, ok := resp.Data.(map[string]any)
+	if !resp.Success || resp.Message != dto.MessageHealthOK || !ok || data["status"] != dto.StatusOK {
+		t.Errorf("unexpected health response: %s", rec.Body.String())
+	}
+}
+
 // TestCorrelationIDMiddleware ensures X-Correlation-ID header is always generated and returned.
 func TestCorrelationIDMiddleware(t *testing.T) {
 	router := setupTestRouter()

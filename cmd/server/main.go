@@ -8,12 +8,14 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"healthmata/internal/auth"
-	authrepo "healthmata/internal/auth/repository"
 	authmw "healthmata/internal/auth/middleware"
+	authrepo "healthmata/internal/auth/repository"
 	"healthmata/internal/config"
 	"healthmata/internal/medication"
 	"healthmata/pkg/middleware"
 )
+
+const RootRoute = "/"
 
 func main() {
 	cfg := config.Load()
@@ -37,18 +39,15 @@ func main() {
 	router.Use(middleware.CORS())
 	router.Use(middleware.CorrelationID())
 
-	// Mount versioned API routes under cfg.APIPrefix (e.g. /api/v1)
+	// Mount all API routes under the single configured prefix (e.g. /api/v1)
 	if cfg.APIPrefix != "" {
 		apiGroup := router.Group(cfg.APIPrefix)
-		auth.InitModule(apiGroup, db, cfg)
+		authHandler := auth.InitModule(apiGroup, db, cfg)
 		medication.InitModule(apiGroup, db, authMW)
-	}
-	// Mount root /auth group for backward compatibility and direct testing
-	auth.InitModule(router, db, cfg)
 
-	// Mount /v1 for direct Handoff contract compliance (/v1/profiles/...)
-	v1Group := router.Group("/v1")
-	medication.InitModule(v1Group, db, authMW)
+		// Root domain health check reusing authHandler.Health (Option B)
+		router.GET(RootRoute, authHandler.Health)
+	}
 
 	addr := ":" + cfg.Port
 	log.Printf("Starting HealthMata API server on %s (prefix: %s)", addr, cfg.APIPrefix)
