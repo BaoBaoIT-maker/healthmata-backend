@@ -47,6 +47,7 @@ func main() {
 
 		// Root domain health check reusing authHandler.Health (Option B)
 		router.GET(RootRoute, authHandler.Health)
+		router.HEAD(RootRoute, authHandler.Health)
 	}
 
 	addr := ":" + cfg.Port

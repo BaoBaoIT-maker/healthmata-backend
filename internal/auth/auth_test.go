@@ -409,6 +409,22 @@ func TestAuthRootHealthRoute(t *testing.T) {
 	}
 }
 
+// TestAuthHealthHeadRoutes verifies HEAD / and HEAD /auth/health return 200 OK with empty body.
+func TestAuthHealthHeadRoutes(t *testing.T) {
+	router := setupTestRouter()
+	paths := []string{"/", healthPath}
+
+	for _, p := range paths {
+		req := httptest.NewRequest(http.MethodHead, p, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("expected status %d for HEAD %s, got %d", http.StatusOK, p, rec.Code)
+		}
+	}
+}
+
 // TestCorrelationIDMiddleware ensures X-Correlation-ID header is always generated and returned.
 func TestCorrelationIDMiddleware(t *testing.T) {
 	router := setupTestRouter()

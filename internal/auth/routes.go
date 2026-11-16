@@ -43,10 +43,12 @@ func RegisterRoutesWithMiddleware(
 ) {
 	// Mount root health check reusing authHandler.Health (enables GET / and GET /api/v1 health probes)
 	router.GET(RootHealthRoutePath, authHandler.Health)
+	router.HEAD(RootHealthRoutePath, authHandler.Health)
 
 	authGroup := router.Group(RouteGroupPrefix)
 	{
 		authGroup.GET(HealthRoutePath, authHandler.Health)
+		authGroup.HEAD(HealthRoutePath, authHandler.Health)
 		if rateLimiter != nil {
 			authGroup.POST(SignInEmailRoutePath, rateLimiter, authHandler.SignInEmail)
 			authGroup.POST(RecoveryRoutePath, rateLimiter, authHandler.Recovery)
