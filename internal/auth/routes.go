@@ -23,6 +23,7 @@ const (
 	RecoveryRoutePath       = "/recovery"
 	RestoreSessionRoutePath = "/session/restore"
 	LinkProviderRoutePath   = "/providers/link"
+	SessionRoutePath        = "/session"
 
 	DefaultRateLimitRequests = 5
 	DefaultRateLimitWindow   = 1 * time.Minute
@@ -60,8 +61,10 @@ func RegisterRoutesWithMiddleware(
 		authGroup.POST(RestoreSessionRoutePath, authHandler.RestoreSession)
 		if authMW != nil {
 			authGroup.POST(LinkProviderRoutePath, authMW, authHandler.LinkProvider)
+			authGroup.DELETE(SessionRoutePath, authMW, authHandler.Logout)
 		} else {
 			authGroup.POST(LinkProviderRoutePath, authHandler.LinkProvider)
+			authGroup.DELETE(SessionRoutePath, authHandler.Logout)
 		}
 	}
 }

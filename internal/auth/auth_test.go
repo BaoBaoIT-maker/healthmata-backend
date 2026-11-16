@@ -38,6 +38,7 @@ const (
 	recoveryPath     = auth.RouteGroupPrefix + auth.RecoveryRoutePath
 	restorePath      = auth.RouteGroupPrefix + auth.RestoreSessionRoutePath
 	linkProviderPath = auth.RouteGroupPrefix + auth.LinkProviderRoutePath
+	sessionPath      = auth.RouteGroupPrefix + auth.SessionRoutePath
 	guardedRoutePath = auth.RouteGroupPrefix + "/test-guarded"
 
 	// testJWTSecret is a fixed secret used across all unit tests.
@@ -240,6 +241,23 @@ func (m *mockAuthRepository) RotateSession(_ context.Context, oldTokenID string,
 	return nil
 }
 
+func (m *mockAuthRepository) RevokeSession(_ context.Context, tokenID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for _, rt := range m.refreshTokens {
+		if rt.ID == tokenID {
+			rt.RevokedAt = &now
+		}
+	}
+	for _, s := range m.userSessions {
+		if s.RefreshTokenID == tokenID {
+			s.RevokedAt = &now
+		}
+	}
+	return nil
+}
+
 func (m *mockAuthRepository) RevokeAllUserTokens(_ context.Context, userID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -358,6 +376,21 @@ func postJSON(r *gin.Engine, path string, payload any) *httptest.ResponseRecorde
 func postJSONWithAuth(r *gin.Engine, path, bearerToken string, payload any) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(payload)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+func deleteJSONWithAuth(r *gin.Engine, path, bearerToken string, payload any) *httptest.ResponseRecorder {
+	var body []byte
+	if payload != nil {
+		body, _ = json.Marshal(payload)
+	}
+	req := httptest.NewRequest(http.MethodDelete, path, bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
@@ -1212,5 +1245,105 @@ func TestLivePostgresEmailAndSocialLookup(t *testing.T) {
 	}
 	if atomicUser.ID == "" || atomicSocial.ID == "" || atomicSocial.UserID != atomicUser.ID {
 		t.Fatalf("atomic creation failed to link user and social account correctly: user=%+v, social=%+v", atomicUser, atomicSocial)
+	}
+}
+
+// TestLogoutContract verifies Flow 01 (s19) and HM-SCR-02-BE-05 session revocation contract.
+func TestLogoutContract(t *testing.T) {
+	router := setupTestRouter()
+
+	// 1. Sign in to obtain access token and refresh token
+	signInRec := postJSON(router, signInEmailPath, dto.EmailSignInRequest{
+		Email:    "test@example.com",
+		Password: "CorrectPassword123!",
+	})
+	if signInRec.Code != http.StatusOK {
+		t.Fatalf("sign in failed with code %d: %s", signInRec.Code, signInRec.Body.String())
+	}
+
+	var signInResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Session dto.SessionData `json:"session"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(signInRec.Body.Bytes(), &signInResp); err != nil {
+		t.Fatalf("failed to parse sign in response: %v", err)
+	}
+
+	accessToken := signInResp.Data.Session.AccessToken
+	refreshToken := signInResp.Data.Session.RefreshToken
+
+	// 2. Reject unauthenticated request (missing Authorization header)
+	recNoAuth := deleteJSONWithAuth(router, sessionPath, "", dto.LogoutRequest{
+		RefreshToken: refreshToken,
+	})
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 Unauthorized for unauthenticated logout, got %d", recNoAuth.Code)
+	}
+
+	// 3. Reject missing refresh_token body
+	recNoBody := deleteJSONWithAuth(router, sessionPath, accessToken, nil)
+	if recNoBody.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request for missing body, got %d", recNoBody.Code)
+	}
+
+	// 4. Reject IDOR attempt: authenticated user cannot revoke another user's token
+	otherUserToken, _, _ := token.GenerateRefreshToken()
+	recIDOR := deleteJSONWithAuth(router, sessionPath, accessToken, dto.LogoutRequest{
+		RefreshToken: otherUserToken,
+	})
+	if recIDOR.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 Unauthorized for cross-user/unknown token logout attempt, got %d", recIDOR.Code)
+	}
+
+	// 5. Happy Path: Successful single device logout
+	recSuccess := deleteJSONWithAuth(router, sessionPath, accessToken, dto.LogoutRequest{
+		RefreshToken: refreshToken,
+	})
+	if recSuccess.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for successful logout, got %d: %s", recSuccess.Code, recSuccess.Body.String())
+	}
+
+	var logoutResp struct {
+		Success bool           `json:"success"`
+		Message string         `json:"message"`
+		Data    dto.LogoutData `json:"data"`
+	}
+	if err := json.Unmarshal(recSuccess.Body.Bytes(), &logoutResp); err != nil {
+		t.Fatalf("failed to parse logout response: %v", err)
+	}
+	if !logoutResp.Success || logoutResp.Message != dto.MessageLogoutSuccess || logoutResp.Data.LoggedOutAt == "" {
+		t.Errorf("unexpected logout response: %+v", logoutResp)
+	}
+
+	// 6. Verify Session is actually Revoked: Subsequent restore attempts MUST fail with 401 SESSION_REVOKED
+	recRestore := postJSON(router, restorePath, dto.RestoreSessionRequest{
+		RefreshToken: refreshToken,
+	})
+	if recRestore.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 Unauthorized when restoring revoked session, got %d: %s", recRestore.Code, recRestore.Body.String())
+	}
+	var restoreErrResp response.ErrorResponse
+	_ = json.Unmarshal(recRestore.Body.Bytes(), &restoreErrResp)
+	if restoreErrResp.Error.Code != string(autherrors.SESSION_REVOKED) {
+		t.Errorf("expected error code %s, got %s", autherrors.SESSION_REVOKED, restoreErrResp.Error.Code)
+	}
+
+	// 7. Idempotent check: Logging out again with the same revoked token is safe and succeeds
+	recIdempotent := deleteJSONWithAuth(router, sessionPath, accessToken, dto.LogoutRequest{
+		RefreshToken: refreshToken,
+	})
+	if recIdempotent.Code != http.StatusOK {
+		t.Errorf("expected 200 OK for idempotent logout, got %d", recIdempotent.Code)
+	}
+
+	// 8. All Devices Logout Happy Path
+	recAllDevices := deleteJSONWithAuth(router, sessionPath, accessToken, dto.LogoutRequest{
+		RefreshToken: refreshToken,
+		AllDevices:   true,
+	})
+	if recAllDevices.Code != http.StatusOK {
+		t.Errorf("expected 200 OK for all_devices logout, got %d", recAllDevices.Code)
 	}
 }

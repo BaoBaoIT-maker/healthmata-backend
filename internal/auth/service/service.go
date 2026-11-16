@@ -47,6 +47,7 @@ type AuthService interface {
 	CreateUserSession(ctx context.Context, user *model.User, deviceID, platform, ip, userAgent string) (*dto.SessionData, error)
 	RestoreSession(ctx context.Context, req dto.RestoreSessionRequest, ip, userAgent string) (*dto.AuthSuccessData, error)
 	LinkProvider(ctx context.Context, currentUser *model.User, req dto.LinkProviderRequest) (*dto.LinkProviderData, error)
+	Logout(ctx context.Context, currentUser *model.User, req dto.LogoutRequest) (*dto.LogoutData, error)
 }
 
 type authService struct {
@@ -552,5 +553,51 @@ func (s *authService) LinkProvider(ctx context.Context, currentUser *model.User,
 	return &dto.LinkProviderData{
 		Provider: identity.Provider,
 		LinkedAt: now.Format(time.RFC3339),
+	}, nil
+}
+
+// Logout invalidates the active session or all sessions for the user.
+// Implements HM-SCR-02-BE-05 and Flow 01 (s19) session revocation.
+func (s *authService) Logout(ctx context.Context, currentUser *model.User, req dto.LogoutRequest) (*dto.LogoutData, error) {
+	if currentUser == nil || currentUser.ID == "" {
+		return nil, autherrors.ErrUnauthorized
+	}
+
+	if req.AllDevices {
+		if err := s.repo.RevokeAllUserTokens(ctx, currentUser.ID); err != nil {
+			return nil, err
+		}
+		return &dto.LogoutData{
+			LoggedOutAt: time.Now().UTC().Format(time.RFC3339),
+		}, nil
+	}
+
+	tokenHash := token.HashRefreshToken(req.RefreshToken)
+	storedToken, err := s.repo.FindRefreshTokenByHash(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, repository.ErrRefreshTokenNotFound) {
+			return nil, autherrors.ErrSessionRevoked
+		}
+		return nil, err
+	}
+
+	// IDOR protection: confirm token ownership
+	if storedToken.UserID != currentUser.ID {
+		return nil, autherrors.ErrUnauthorized
+	}
+
+	// Idempotent: If already revoked, consider logout successfully processed
+	if storedToken.RevokedAt != nil {
+		return &dto.LogoutData{
+			LoggedOutAt: storedToken.RevokedAt.UTC().Format(time.RFC3339),
+		}, nil
+	}
+
+	if err := s.repo.RevokeSession(ctx, storedToken.ID); err != nil {
+		return nil, err
+	}
+
+	return &dto.LogoutData{
+		LoggedOutAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }

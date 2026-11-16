@@ -35,7 +35,7 @@ Trong thư mục [`/postman`](./postman) của mã nguồn backend đã có sẵ
 
 | Tên File Collection | Mô tả nội dung kiểm thử |
 | :--- | :--- |
-| `HealMata_Auth_Contract.postman_collection.json` | Toàn bộ Flow 01: Đăng nhập Email, Social, Session Restore, Account Linking, Rate Limit |
+| `HealMata_Auth_Contract.postman_collection.json` | Toàn bộ Flow 01: Đăng nhập Email, Social, Session Restore, Account Linking, Rate Limit, Đăng xuất (Logout) |
 | `HealMata_Flow_02_Create_Medication_Schedule.postman_collection.json` | Flow 02: Tạo lịch uống thuốc mới (Daily, Weekdays, One-Time, Fallback Timezone) |
 | `HealMata_Flow_02_Get_Medication_Schedule.postman_collection.json` | Flow 02: Lấy chi tiết lịch (Active, Stopped, Chặn rò rỉ dữ liệu chéo profile) |
 | `HealMata_Flow_02_List_Medication_Schedules.postman_collection.json` | Flow 02: Lấy danh sách lịch thuốc có phân trang (`page`, `limit`) & lọc theo `status` |
@@ -292,6 +292,41 @@ Gọi khi Access Token hết hạn (khi app nhận lỗi `401` từ các API ngh
     "message": "RECOVERY_INSTRUCTIONS_SENT"
   }
   ```
+
+---
+
+### 4.7. Đăng xuất & Thu hồi Phiên (Logout / Revoke Session)
+- **Method:** `DELETE`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/auth/session`
+- **Auth Required:** `Yes` (Bearer Access Token)
+- **Headers:**
+  - `Authorization: Bearer <access_token>`
+  - `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "refresh_token": "9f83c18b76e27419842c26f04754a631bc25252873fe736b",
+    "all_devices": false
+  }
+  ```
+  *(Truyền `all_devices: true` nếu người dùng chọn "Đăng xuất khỏi tất cả các thiết bị")*.
+- **Response `200 OK`:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "logged_out_at": "2026-11-16T10:20:00Z"
+    },
+    "message": "LOGOUT_SUCCESS"
+  }
+  ```
+- **Xử lý phía Frontend/Mobile (Bắt buộc):**
+  1. Gửi request `DELETE /api/v1/auth/session`.
+  2. Dù server trả về thành công hay mất kết nối mạng (offline), Frontend **bắt buộc dọn sạch**:
+     - Xóa `access_token` và `refresh_token` trong iOS Keychain / Android EncryptedSharedPreferences.
+     - Xóa cache dữ liệu bệnh nhân cục bộ trên thiết bị (SQLite / Realm).
+     - Reset toàn bộ Global State (Redux / Zustand).
+     - Điều hướng người dùng về màn hình Đăng nhập (`s02`).
 
 ---
 

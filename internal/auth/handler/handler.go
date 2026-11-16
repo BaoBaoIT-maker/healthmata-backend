@@ -216,3 +216,33 @@ func (h *AuthHandler) LinkProvider(c *gin.Context) {
 
 	response.Success(c, http.StatusOK, dto.MessageProviderLinked, data)
 }
+
+// Logout handles DELETE /auth/session.
+// Implements HM-SCR-02-BE-05 and Flow 01 (s19): revokes session in DB and stops active refresh tokens.
+func (h *AuthHandler) Logout(c *gin.Context) {
+	val, exists := c.Get(middleware.ContextKeyUser)
+	if !exists || val == nil {
+		response.Error(c, http.StatusUnauthorized, string(autherrors.AUTH_UNAUTHORIZED), autherrors.MsgFor(autherrors.AUTH_UNAUTHORIZED))
+		return
+	}
+	currentUser, ok := val.(*model.User)
+	if !ok || currentUser == nil {
+		response.Error(c, http.StatusUnauthorized, string(autherrors.AUTH_UNAUTHORIZED), autherrors.MsgFor(autherrors.AUTH_UNAUTHORIZED))
+		return
+	}
+
+	var req dto.LogoutRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, string(autherrors.AUTH_VALIDATION_ERROR), autherrors.MsgValidationError)
+		return
+	}
+
+	data, err := h.service.Logout(c.Request.Context(), currentUser, req)
+	if err != nil {
+		code := autherrors.CodeFor(err)
+		response.Error(c, code.HTTPStatus(), string(code), autherrors.MsgFor(code))
+		return
+	}
+
+	response.Success(c, http.StatusOK, dto.MessageLogoutSuccess, data)
+}

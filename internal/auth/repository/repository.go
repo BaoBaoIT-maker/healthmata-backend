@@ -28,6 +28,7 @@ type AuthRepository interface {
 	CreateSession(ctx context.Context, session *model.UserSession, token *model.RefreshToken) error
 	FindRefreshTokenByHash(ctx context.Context, tokenHash string) (*model.RefreshToken, error)
 	RotateSession(ctx context.Context, oldTokenID string, newSession *model.UserSession, newToken *model.RefreshToken) error
+	RevokeSession(ctx context.Context, tokenID string) error
 	RevokeAllUserTokens(ctx context.Context, userID string) error
 }
 
@@ -403,6 +404,29 @@ func (r *authRepository) RotateSession(ctx context.Context, oldTokenID string, n
 		newSession.IPAddress,
 		newSession.UserAgent,
 	).Scan(&newSession.ID, &newSession.CreatedAt); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (r *authRepository) RevokeSession(ctx context.Context, tokenID string) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1::uuid AND revoked_at IS NULL`, tokenID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE refresh_token_id = $1::uuid AND revoked_at IS NULL`, tokenID); err != nil {
 		return err
 	}
 

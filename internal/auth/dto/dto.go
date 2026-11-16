@@ -9,6 +9,7 @@ const (
 	MessageRecoverySent        = "RECOVERY_INSTRUCTIONS_SENT"
 	MessageSessionRestored     = "SESSION_RESTORED"
 	MessageProviderLinked      = "PROVIDER_LINKED_SUCCESS"
+	MessageLogoutSuccess       = "LOGOUT_SUCCESS"
 )
 
 // HealthResponse represents the payload returned by GET /auth/health.
@@ -83,4 +84,15 @@ type RecoveryData struct {
 type LinkProviderData struct {
 	Provider string `json:"provider"`
 	LinkedAt string `json:"linked_at"`
+}
+
+// LogoutRequest represents input for DELETE /auth/session.
+type LogoutRequest struct {
+	RefreshToken string `json:"refresh_token" binding:"required"`
+	AllDevices   bool   `json:"all_devices,omitempty"`
+}
+
+// LogoutData represents the response payload for successful session revocation.
+type LogoutData struct {
+	LoggedOutAt string `json:"logged_out_at"`
 }

@@ -502,6 +502,73 @@
 					]
 				}
 			]
+		},
+		{
+			"name": "07. Logout & Session Revocation",
+			"item": [
+				{
+					"name": "DELETE Session (200 OK - Single Device Logout)",
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Authorization", "value": "Bearer {{authToken}}" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"refresh_token\": \"{{refreshToken}}\",\n  \"all_devices\": false\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/session",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "session"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Success is true', function () { var jsonData = pm.response.json(); pm.expect(jsonData.success).to.eql(true); });",
+									"pm.test('Message is LOGOUT_SUCCESS', function () { var jsonData = pm.response.json(); pm.expect(jsonData.message).to.eql('LOGOUT_SUCCESS'); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "DELETE Session (401 Unauthorized - Missing Token)",
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"refresh_token\": \"dummy_refresh_token\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/session",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "session"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+									"pm.test('Error code is AUTH_UNAUTHORIZED', function () { var jsonData = pm.response.json(); pm.expect(jsonData.error.code).to.eql('AUTH_UNAUTHORIZED'); });"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				}
+			]
 		}
 	]
 }
