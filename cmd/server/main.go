@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"log"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -19,6 +20,7 @@ const RootRoute = "/"
 
 func main() {
 	cfg := config.Load()
+	sec := config.DefaultSecurityPolicy()
 
 	var db *sql.DB
 	var authMW gin.HandlerFunc
@@ -36,8 +38,21 @@ func main() {
 	}
 
 	router := gin.Default()
-	router.Use(middleware.CORS())
+	isRelease := gin.Mode() == gin.ReleaseMode
+
+	// Prevent X-Forwarded-For / CF-Connecting-IP spoofing against IP rate limits.
+	// ponytail: trusts Cloudflare edge header only in release mode (Render runs behind Cloudflare).
+	// Upgrade path: switch to router.SetTrustedProxies(cidrList) if moving off Cloudflare.
+	if isRelease {
+		router.TrustedPlatform = gin.PlatformCloudflare
+	} else if err := router.SetTrustedProxies(nil); err != nil {
+		log.Fatalf("failed to configure trusted proxies: %v", err)
+	}
+
 	router.Use(middleware.CorrelationID())
+	router.Use(middleware.SecurityHeaders(isRelease))
+	router.Use(middleware.CORSWithOrigins(sec.CORSAllowedOrigins))
+	router.Use(middleware.MaxBodySize(sec.MaxRequestBodyBytes))
 
 	// Mount all API routes under the single configured prefix (e.g. /api/v1)
 	if cfg.APIPrefix != "" {
@@ -51,8 +66,17 @@ func main() {
 	}
 
 	addr := ":" + cfg.Port
-	log.Printf("Starting HealthMata API server on %s (prefix: %s)", addr, cfg.APIPrefix)
-	if err := router.Run(addr); err != nil {
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           router,
+		ReadHeaderTimeout: sec.ReadHeaderTimeout,
+		ReadTimeout:       sec.ReadTimeout,
+		WriteTimeout:      sec.WriteTimeout,
+		IdleTimeout:       sec.IdleTimeout,
+	}
+
+	log.Printf("Starting HealthMata API server on %s (prefix: %s, mode: %s)", addr, cfg.APIPrefix, gin.Mode())
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server failed to start: %v", err)
 	}
 }

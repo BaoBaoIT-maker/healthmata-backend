@@ -2,7 +2,6 @@ package auth
 
 import (
 	"database/sql"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -12,6 +11,7 @@ import (
 	"healthmata/internal/auth/service"
 	"healthmata/internal/auth/strategy"
 	"healthmata/internal/config"
+	pkgmiddleware "healthmata/pkg/middleware"
 )
 
 const (
@@ -25,24 +25,45 @@ const (
 	LinkProviderRoutePath   = "/providers/link"
 	SessionRoutePath        = "/session"
 
-	DefaultRateLimitRequests = 5
-	DefaultRateLimitWindow   = 1 * time.Minute
+	BucketSignInEmail  = "auth-sign-in-email"
+	BucketRecovery     = "auth-recovery"
+	BucketSignInSocial = "auth-sign-in-social"
+	BucketRestore      = "auth-restore"
+	BucketSensitive    = "auth-sensitive"
 )
+
+// AuthRateLimiters holds per-route rate limiters for auth endpoints.
+type AuthRateLimiters struct {
+	SignInEmail  gin.HandlerFunc
+	Recovery     gin.HandlerFunc
+	SignInSocial gin.HandlerFunc
+	Restore      gin.HandlerFunc
+	Sensitive    gin.HandlerFunc
+}
+
+func defaultAuthRateLimiters(sec config.SecurityPolicy) AuthRateLimiters {
+	return AuthRateLimiters{
+		SignInEmail:  middleware.NewAuthRateLimiter(BucketSignInEmail, sec.AuthSignInEmail.MaxRequests, sec.AuthSignInEmail.Window, sec.RateLimitMaxEntries, false),
+		Recovery:     middleware.NewAuthRateLimiter(BucketRecovery, sec.AuthRecovery.MaxRequests, sec.AuthRecovery.Window, sec.RateLimitMaxEntries, false),
+		SignInSocial: middleware.NewAuthRateLimiter(BucketSignInSocial, sec.AuthSocial.MaxRequests, sec.AuthSocial.Window, sec.RateLimitMaxEntries, false),
+		Restore:      middleware.NewAuthRateLimiter(BucketRestore, sec.AuthRestore.MaxRequests, sec.AuthRestore.Window, sec.RateLimitMaxEntries, false),
+		Sensitive:    middleware.NewAuthRateLimiter(BucketSensitive, sec.AuthSensitive.MaxRequests, sec.AuthSensitive.Window, sec.RateLimitMaxEntries, true),
+	}
+}
 
 // RegisterRoutes mounts all authentication contract routes onto the provided Gin router with rate limiting.
 func RegisterRoutes(router gin.IRouter, authHandler *handler.AuthHandler, authMW gin.HandlerFunc) {
-	rateLimiter := middleware.RateLimitMiddleware(DefaultRateLimitRequests, DefaultRateLimitWindow)
-	RegisterRoutesWithMiddleware(router, authHandler, rateLimiter, authMW)
+	RegisterRoutesWithLimiters(router, authHandler, defaultAuthRateLimiters(config.DefaultSecurityPolicy()), authMW)
 }
 
-// RegisterRoutesWithMiddleware mounts auth routes with custom middleware (supports Dependency Inversion in tests).
-func RegisterRoutesWithMiddleware(
+// RegisterRoutesWithLimiters mounts auth routes with explicit rate limiters and auth middleware.
+func RegisterRoutesWithLimiters(
 	router gin.IRouter,
 	authHandler *handler.AuthHandler,
-	rateLimiter gin.HandlerFunc,
+	limiters AuthRateLimiters,
 	authMW gin.HandlerFunc,
 ) {
-	// Mount root health check reusing authHandler.Health (enables GET / and GET /api/v1 health probes)
+	// Mount root health check reusing authHandler.Health (enables GET/HEAD / and /api/v1 health probes without rate limiting)
 	router.GET(RootHealthRoutePath, authHandler.Health)
 	router.HEAD(RootHealthRoutePath, authHandler.Health)
 
@@ -50,22 +71,15 @@ func RegisterRoutesWithMiddleware(
 	{
 		authGroup.GET(HealthRoutePath, authHandler.Health)
 		authGroup.HEAD(HealthRoutePath, authHandler.Health)
-		if rateLimiter != nil {
-			authGroup.POST(SignInEmailRoutePath, rateLimiter, authHandler.SignInEmail)
-			authGroup.POST(RecoveryRoutePath, rateLimiter, authHandler.Recovery)
-		} else {
-			authGroup.POST(SignInEmailRoutePath, authHandler.SignInEmail)
-			authGroup.POST(RecoveryRoutePath, authHandler.Recovery)
-		}
-		authGroup.POST(SignInSocialRoutePath, authHandler.SignInSocial)
-		authGroup.POST(RestoreSessionRoutePath, authHandler.RestoreSession)
-		if authMW != nil {
-			authGroup.POST(LinkProviderRoutePath, authMW, authHandler.LinkProvider)
-			authGroup.DELETE(SessionRoutePath, authMW, authHandler.Logout)
-		} else {
-			authGroup.POST(LinkProviderRoutePath, authHandler.LinkProvider)
-			authGroup.DELETE(SessionRoutePath, authHandler.Logout)
-		}
+
+		authGroup.POST(SignInEmailRoutePath, pkgmiddleware.NonNilHandlers(limiters.SignInEmail, authHandler.SignInEmail)...)
+		authGroup.POST(RecoveryRoutePath, pkgmiddleware.NonNilHandlers(limiters.Recovery, authHandler.Recovery)...)
+		authGroup.POST(SignInSocialRoutePath, pkgmiddleware.NonNilHandlers(limiters.SignInSocial, authHandler.SignInSocial)...)
+		authGroup.POST(RestoreSessionRoutePath, pkgmiddleware.NonNilHandlers(limiters.Restore, authHandler.RestoreSession)...)
+
+		// Protected endpoints run authMW first so rate limiting keys off verified userID rather than shared NAT IP.
+		authGroup.POST(LinkProviderRoutePath, pkgmiddleware.NonNilHandlers(authMW, limiters.Sensitive, authHandler.LinkProvider)...)
+		authGroup.DELETE(SessionRoutePath, pkgmiddleware.NonNilHandlers(authMW, limiters.Sensitive, authHandler.Logout)...)
 	}
 }
 
@@ -74,14 +88,13 @@ func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) *handler.Auth
 	repo := repository.NewAuthRepository(db)
 	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, cfg.FacebookAppID, cfg.FacebookAppSecret, nil)
 	svc := service.NewAuthService(repo, strategies, cfg.JWTSecret, cfg.JWTAccessExpiry, cfg.JWTRefreshExpiry)
-	rateLimiter := middleware.RateLimitMiddleware(DefaultRateLimitRequests, DefaultRateLimitWindow)
 	authMW := middleware.RequireAuth(cfg.JWTSecret, repo)
 	h := handler.NewAuthHandler(svc)
-	RegisterRoutesWithMiddleware(router, h, rateLimiter, authMW)
+	RegisterRoutesWithLimiters(router, h, defaultAuthRateLimiters(config.DefaultSecurityPolicy()), authMW)
 	return h
 }
 
 // InitModuleWithService allows mounting routes with a custom AuthService (supports Dependency Inversion in tests).
 func InitModuleWithService(router gin.IRouter, svc service.AuthService, authMW gin.HandlerFunc) {
-	RegisterRoutesWithMiddleware(router, handler.NewAuthHandler(svc), nil, authMW)
+	RegisterRoutesWithLimiters(router, handler.NewAuthHandler(svc), AuthRateLimiters{}, authMW)
 }

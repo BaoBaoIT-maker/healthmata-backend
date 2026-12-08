@@ -3,9 +3,7 @@ package middleware
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -14,11 +12,11 @@ import (
 	"healthmata/internal/auth/model"
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/token"
+	pkgmiddleware "healthmata/pkg/middleware"
 	"healthmata/pkg/response"
 )
 
 const (
-	HeaderRetryAfter    = "Retry-After"
 	HeaderAuthorization = "Authorization"
 	BearerPrefix        = "Bearer "
 
@@ -26,54 +24,26 @@ const (
 	ContextKeyUser   = "user"
 )
 
-type clientLimiter struct {
-	mu        sync.Mutex
-	count     int
-	resetTime time.Time
+// RateLimitMiddleware protects an auth endpoint against brute-force attacks by client IP.
+func RateLimitMiddleware(maxRequests int, window time.Duration) gin.HandlerFunc {
+	return NewAuthRateLimiter("auth-default", maxRequests, window, 0, false)
 }
 
-// RateLimitMiddleware protects endpoints against brute-force attacks and enumeration.
-// ponytail: in-memory fixed-window rate limiter; ceiling: single-instance only, stale entries cleaned lazily on each request.
-// Upgrade path: replace store with Redis INCR+EXPIRE when multi-instance deployed (scope: AUTH-08).
-func RateLimitMiddleware(maxRequests int, window time.Duration) gin.HandlerFunc {
-	var clients sync.Map
-
-	return func(c *gin.Context) {
-		clientIP := c.ClientIP()
-		if clientIP == "" {
-			clientIP = "unknown"
-		}
-
-		val, _ := clients.LoadOrStore(clientIP, &clientLimiter{
-			resetTime: time.Now().Add(window),
-		})
-		limiter := val.(*clientLimiter)
-
-		limiter.mu.Lock()
-		now := time.Now()
-		if now.After(limiter.resetTime) {
-			limiter.count = 0
-			limiter.resetTime = now.Add(window)
-		}
-
-		limiter.count++
-		currentCount := limiter.count
-		remainingTime := time.Until(limiter.resetTime)
-		limiter.mu.Unlock()
-
-		if currentCount > maxRequests {
-			retrySeconds := int(remainingTime.Seconds())
-			if retrySeconds <= 0 {
-				retrySeconds = 1
-			}
-			c.Header(HeaderRetryAfter, strconv.Itoa(retrySeconds))
-			response.Error(c, http.StatusTooManyRequests, string(autherrors.RATE_LIMITED), autherrors.MsgFor(autherrors.RATE_LIMITED))
-			c.Abort()
-			return
-		}
-
-		c.Next()
+// NewAuthRateLimiter builds a dedicated auth route bucket using the shared bounded-LRU rate limiter.
+func NewAuthRateLimiter(bucketName string, maxRequests int, window time.Duration, maxEntries int, byUserID bool) gin.HandlerFunc {
+	keyFn := pkgmiddleware.KeyByClientIP
+	if byUserID {
+		keyFn = pkgmiddleware.KeyByContextKeyOrIP(ContextKeyUserID)
 	}
+	return pkgmiddleware.RateLimit(pkgmiddleware.RateLimitPolicy{
+		Name:         bucketName,
+		MaxRequests:  maxRequests,
+		Window:       window,
+		MaxEntries:   maxEntries,
+		KeyFunc:      keyFn,
+		ErrorCode:    string(autherrors.RATE_LIMITED),
+		ErrorMessage: autherrors.MsgFor(autherrors.RATE_LIMITED),
+	})
 }
 
 // RequireAuth validates the JWT Bearer token on protected endpoints, re-verifies user status,
