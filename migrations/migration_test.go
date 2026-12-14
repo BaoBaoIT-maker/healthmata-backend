@@ -42,6 +42,8 @@ var expectedFiles = []string{
 	"000007_create_medication_schedules_table.down.sql",
 	"000008_create_operations_table.up.sql",
 	"000008_create_operations_table.down.sql",
+	"000009_add_email_verified_at_to_users.up.sql",
+	"000009_add_email_verified_at_to_users.down.sql",
 }
 
 var expectedTables = []string{

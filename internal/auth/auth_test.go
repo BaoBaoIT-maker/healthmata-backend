@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,10 +25,13 @@ import (
 	autherrors "healthmata/internal/auth/errors"
 	"healthmata/internal/auth/middleware"
 	"healthmata/internal/auth/model"
+	"healthmata/internal/auth/otp"
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/service"
 	"healthmata/internal/auth/strategy"
 	"healthmata/internal/auth/token"
+	"healthmata/internal/auth/validator"
+	"healthmata/internal/config"
 	pkgmiddleware "healthmata/pkg/middleware"
 	"healthmata/pkg/response"
 )
@@ -35,10 +40,14 @@ const (
 	healthPath       = auth.RouteGroupPrefix + auth.HealthRoutePath
 	signInEmailPath  = auth.RouteGroupPrefix + auth.SignInEmailRoutePath
 	signInSocialPath = auth.RouteGroupPrefix + auth.SignInSocialRoutePath
-	recoveryPath     = auth.RouteGroupPrefix + auth.RecoveryRoutePath
-	restorePath      = auth.RouteGroupPrefix + auth.RestoreSessionRoutePath
-	linkProviderPath = auth.RouteGroupPrefix + auth.LinkProviderRoutePath
-	sessionPath      = auth.RouteGroupPrefix + auth.SessionRoutePath
+	recoveryPath          = auth.RouteGroupPrefix + auth.RecoveryRoutePath
+	recoveryConfirmPath   = auth.RouteGroupPrefix + auth.RecoveryConfirmRoutePath
+	restorePath           = auth.RouteGroupPrefix + auth.RestoreSessionRoutePath
+	linkProviderPath      = auth.RouteGroupPrefix + auth.LinkProviderRoutePath
+	registrationsPath     = auth.RouteGroupPrefix + auth.RegistrationsRoutePath
+	emailVerifyPath       = auth.RouteGroupPrefix + auth.EmailVerifyRoutePath
+	emailVerifyConfirmPath = auth.RouteGroupPrefix + auth.EmailVerifyConfirmRoutePath
+	sessionPath           = auth.RouteGroupPrefix + auth.SessionRoutePath
 	guardedRoutePath = auth.RouteGroupPrefix + "/test-guarded"
 
 	// testJWTSecret is a fixed secret used across all unit tests.
@@ -54,6 +63,7 @@ type mockAuthRepository struct {
 	socialAccounts map[string]*model.SocialAccount
 	refreshTokens  map[string]*model.RefreshToken
 	userSessions   map[string]*model.UserSession
+	otpRequests    []*model.OTPRequest
 }
 
 func newMockAuthRepo() *mockAuthRepository {
@@ -64,12 +74,14 @@ func newMockAuthRepo() *mockAuthRepository {
 	activeID := "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
 	disabledID := "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22"
 
+	verifiedAt := time.Now()
 	activeUser := &model.User{
 		ID:                  activeID,
 		Email:               &activeEmail,
 		PasswordHash:        &activeHash,
 		Status:              model.UserStatusActive,
 		FirstSetupCompleted: false,
+		EmailVerifiedAt:     &verifiedAt,
 		CreatedAt:           time.Now(),
 		UpdatedAt:           time.Now(),
 	}
@@ -80,6 +92,7 @@ func newMockAuthRepo() *mockAuthRepository {
 		PasswordHash:        &disabledHash,
 		Status:              model.UserStatusDisabled,
 		FirstSetupCompleted: false,
+		EmailVerifiedAt:     &verifiedAt,
 		CreatedAt:           time.Now(),
 		UpdatedAt:           time.Now(),
 	}
@@ -114,6 +127,7 @@ func newMockAuthRepo() *mockAuthRepository {
 		},
 		refreshTokens: make(map[string]*model.RefreshToken),
 		userSessions:  make(map[string]*model.UserSession),
+		otpRequests:   make([]*model.OTPRequest, 0),
 	}
 }
 
@@ -153,6 +167,11 @@ func (m *mockAuthRepository) ExistsByEmail(_ context.Context, normalizedEmail st
 func (m *mockAuthRepository) CreateUser(_ context.Context, user *model.User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if user.Email != nil {
+		if _, exists := m.users[*user.Email]; exists {
+			return repository.ErrEmailAlreadyExists
+		}
+	}
 	if user.ID == "" {
 		user.ID = fmt.Sprintf("u-%d", time.Now().UnixNano())
 	}
@@ -270,6 +289,125 @@ func (m *mockAuthRepository) RevokeAllUserTokens(_ context.Context, userID strin
 	return nil
 }
 
+func (m *mockAuthRepository) CreateOTPRequest(_ context.Context, otpReq *model.OTPRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now().UTC()
+	for _, existing := range m.otpRequests {
+		if existing.Identifier == otpReq.Identifier && existing.Purpose == otpReq.Purpose && existing.VerifiedAt == nil && existing.ExpiresAt.After(now) {
+			existing.ExpiresAt = now
+		}
+	}
+	if otpReq.ID == "" {
+		otpReq.ID = fmt.Sprintf("otp-%d", now.UnixNano())
+	}
+	otpReq.CreatedAt = now
+	clone := *otpReq
+	m.otpRequests = append(m.otpRequests, &clone)
+	return nil
+}
+
+func (m *mockAuthRepository) FindLatestOTPRequest(_ context.Context, identifier, purpose string) (*model.OTPRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	for i := len(m.otpRequests) - 1; i >= 0; i-- {
+		o := m.otpRequests[i]
+		if o.Identifier == identifier && o.Purpose == purpose {
+			clone := *o
+			return &clone, nil
+		}
+	}
+	return nil, repository.ErrOTPNotFound
+}
+
+func (m *mockAuthRepository) DeleteOTPRequest(_ context.Context, otpID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for i, o := range m.otpRequests {
+		if o.ID == otpID && o.VerifiedAt == nil {
+			m.otpRequests = append(m.otpRequests[:i], m.otpRequests[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *mockAuthRepository) IncrementOTPAttempts(_ context.Context, otpID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, o := range m.otpRequests {
+		if o.ID == otpID {
+			o.Attempts++
+			return o.Attempts, nil
+		}
+	}
+	return 0, repository.ErrOTPNotFound
+}
+
+func (m *mockAuthRepository) VerifyEmailAndConsumeOTP(_ context.Context, userID, otpID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now().UTC()
+	consumed := false
+	for _, o := range m.otpRequests {
+		if o.ID == otpID {
+			if o.VerifiedAt != nil {
+				return repository.ErrOTPAlreadyConsumed
+			}
+			o.VerifiedAt = &now
+			consumed = true
+			break
+		}
+	}
+	if !consumed {
+		return repository.ErrOTPAlreadyConsumed
+	}
+	if u, ok := m.usersByID[userID]; ok {
+		u.EmailVerifiedAt = &now
+		u.UpdatedAt = now
+	}
+	return nil
+}
+
+func (m *mockAuthRepository) ResetPasswordAndConsumeOTP(_ context.Context, userID, otpID, newPasswordHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now().UTC()
+	consumed := false
+	for _, o := range m.otpRequests {
+		if o.ID == otpID {
+			if o.VerifiedAt != nil {
+				return repository.ErrOTPAlreadyConsumed
+			}
+			o.VerifiedAt = &now
+			consumed = true
+			break
+		}
+	}
+	if !consumed {
+		return repository.ErrOTPAlreadyConsumed
+	}
+	if u, ok := m.usersByID[userID]; ok {
+		u.PasswordHash = &newPasswordHash
+		if u.EmailVerifiedAt == nil {
+			u.EmailVerifiedAt = &now
+		}
+		u.UpdatedAt = now
+	}
+	for _, rt := range m.refreshTokens {
+		if rt.UserID == userID {
+			rt.RevokedAt = &now
+		}
+	}
+	return nil
+}
+
 // mockProviderStrategy simulates third-party provider responses for unit testing.
 type mockProviderStrategy struct {
 	provider   string
@@ -323,26 +461,8 @@ func newMockStrategies() strategy.Registry {
 		},
 	}
 
-	facebookStrategy := &mockProviderStrategy{
-		provider: "facebook",
-		identities: map[string]*strategy.ProviderIdentity{
-			"valid_facebook_token": {
-				Provider:       "facebook",
-				ProviderUserID: "fb-uid-12345",
-				Email:          "test@example.com",
-				EmailVerified:  true,
-				FullName:       "Test Facebook User",
-			},
-		},
-		errs: map[string]error{
-			"invalid":       autherrors.ErrInvalidProviderToken,
-			"missing_email": autherrors.ErrEmailMissing,
-		},
-	}
-
 	return strategy.Registry{
-		"google":   googleStrategy,
-		"facebook": facebookStrategy,
+		"google": googleStrategy,
 	}
 }
 
@@ -817,116 +937,6 @@ func TestGoogleVerifierServerSide(t *testing.T) {
 	}
 }
 
-// TestFacebookStrategyServerSide tests debug_token validation (confused deputy mitigation) and profile extraction.
-func TestFacebookStrategyServerSide(t *testing.T) {
-	appID := "123456789012345"
-	appSecret := "test_facebook_secret_999"
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-		switch path {
-		case "/debug_token":
-			inputToken := r.URL.Query().Get("input_token")
-			switch inputToken {
-			case "valid_fb_token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": map[string]any{
-						"app_id":     appID,
-						"type":       "USER",
-						"is_valid":   true,
-						"user_id":    "fb-user-111222",
-						"expires_at": time.Now().Add(1 * time.Hour).Unix(),
-					},
-				})
-			case "confused_deputy_token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": map[string]any{
-						"app_id":     "different_app_9999",
-						"type":       "USER",
-						"is_valid":   true,
-						"user_id":    "fb-user-111222",
-						"expires_at": time.Now().Add(1 * time.Hour).Unix(),
-					},
-				})
-			case "missing_email_token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": map[string]any{
-						"app_id":     appID,
-						"type":       "USER",
-						"is_valid":   true,
-						"user_id":    "fb-user-333444",
-						"expires_at": time.Now().Add(1 * time.Hour).Unix(),
-					},
-				})
-			default:
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": map[string]any{
-						"is_valid": false,
-					},
-				})
-			}
-		case "/me":
-			token := r.URL.Query().Get("access_token")
-			switch token {
-			case "valid_fb_token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"id":    "fb-user-111222",
-					"name":  "Facebook Verified User",
-					"email": "fb_user@example.com",
-				})
-			case "missing_email_token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"id":   "fb-user-333444",
-					"name": "Phone Only User",
-				})
-			default:
-				w.WriteHeader(http.StatusBadRequest)
-			}
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-
-	mockServer := httptest.NewServer(handler)
-	defer mockServer.Close()
-
-	customClient := &http.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			newReq, _ := http.NewRequestWithContext(req.Context(), req.Method, mockServer.URL+req.URL.RequestURI(), req.Body)
-			return http.DefaultTransport.RoundTrip(newReq)
-		}),
-		Timeout: 2 * time.Second,
-	}
-
-	fb := strategy.NewFacebookStrategy(appID, appSecret, customClient)
-	ctx := context.Background()
-
-	// 1. Valid Facebook Token -> Success
-	id, err := fb.Verify(ctx, "valid_fb_token", "")
-	if err != nil || id.ProviderUserID != "fb-user-111222" || id.Email != "fb_user@example.com" {
-		t.Fatalf("expected valid facebook identity, got %v, err=%v", id, err)
-	}
-
-	// 2. Confused Deputy Attack (token issued to different App ID) -> Rejected
-	_, errDeputy := fb.Verify(ctx, "confused_deputy_token", "")
-	if errDeputy != autherrors.ErrInvalidProviderToken {
-		t.Errorf("expected ErrInvalidProviderToken on confused deputy token, got %v", errDeputy)
-	}
-
-	// 3. Missing Email (AUTH-05) -> ErrEmailMissing
-	_, errMissingEmail := fb.Verify(ctx, "missing_email_token", "")
-	if errMissingEmail != autherrors.ErrEmailMissing {
-		t.Errorf("expected ErrEmailMissing on phone-only facebook account, got %v", errMissingEmail)
-	}
-
-	// 4. Fail-closed: unconfigured app credentials -> Rejected
-	fbUnconfigured := strategy.NewFacebookStrategy("", "", customClient)
-	_, errUnconfigured := fbUnconfigured.Verify(ctx, "valid_fb_token", "")
-	if errUnconfigured != autherrors.ErrInvalidProviderToken {
-		t.Errorf("expected ErrInvalidProviderToken when appID is missing, got %v", errUnconfigured)
-	}
-}
-
 type roundTripFunc func(req *http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -1236,8 +1246,8 @@ func TestLivePostgresEmailAndSocialLookup(t *testing.T) {
 		FirstSetupCompleted: false,
 	}
 	atomicSocial := &model.SocialAccount{
-		Provider:       "facebook",
-		ProviderUserID: "live-fb-atomic-112233",
+		Provider:       "google",
+		ProviderUserID: "live-google-atomic-112233",
 		ProviderEmail:  &atomicEmail,
 	}
 	if err := repo.CreateUserWithSocialAccount(ctx, atomicUser, atomicSocial); err != nil {
@@ -1345,5 +1355,526 @@ func TestLogoutContract(t *testing.T) {
 	})
 	if recAllDevices.Code != http.StatusOK {
 		t.Errorf("expected 200 OK for all_devices logout, got %d", recAllDevices.Code)
+	}
+}
+
+// TestValidatePasswordPolicy enforces AUTH-02 rules (8-72 bytes, upper, lower, digit, special).
+func TestValidatePasswordPolicy(t *testing.T) {
+	cases := []struct {
+		name     string
+		password string
+		wantErr  bool
+	}{
+		{"too short", "Ab1!xyz", true},
+		{"missing uppercase", "abcdef1!", true},
+		{"missing lowercase", "ABCDEF1!", true},
+		{"missing digit", "Abcdefg!", true},
+		{"missing special", "Abcdef12", true},
+		{"exceeds 72 bytes", "Ab1!" + strings.Repeat("a", 69), true},
+		{"valid strong password", "StrongPass1!", false},
+	}
+
+	for _, tc := range cases {
+		err := validator.ValidatePassword(tc.password)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s (%q): got err=%v, wantErr=%v", tc.name, tc.password, err, tc.wantErr)
+		}
+	}
+}
+
+// TestRegisterByEmailContract verifies s23 registration, AUTH-02 password policy, AUTH-03 verification gate, and duplicate safety.
+func TestRegisterByEmailContract(t *testing.T) {
+	router := setupTestRouter()
+
+	// 1. Weak password rejected with 400 WEAK_PASSWORD
+	recWeak := postJSON(router, registrationsPath, dto.RegisterRequest{
+		Email:    "new.user@example.com",
+		Password: "weak",
+	})
+	if recWeak.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for weak password, got %d: %s", recWeak.Code, recWeak.Body.String())
+	}
+	var weakResp response.ErrorResponse
+	_ = json.Unmarshal(recWeak.Body.Bytes(), &weakResp)
+	if weakResp.Error.Code != string(autherrors.WEAK_PASSWORD) {
+		t.Errorf("expected error code %s, got %s", autherrors.WEAK_PASSWORD, weakResp.Error.Code)
+	}
+
+	// 2. Valid registration -> 201 Created, verification_required = true, no session issued yet
+	recReg := postJSON(router, registrationsPath, dto.RegisterRequest{
+		Email:    "  New.Patient+01@Example.com  ",
+		Password: "StrongPassword1!",
+		FullName: "Nguyen Van A",
+	})
+	if recReg.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", recReg.Code, recReg.Body.String())
+	}
+	var regResp struct {
+		Success bool             `json:"success"`
+		Message string           `json:"message"`
+		Data    dto.RegisterData `json:"data"`
+	}
+	if err := json.Unmarshal(recReg.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if !regResp.Success || regResp.Data.Email != "new.patient+01@example.com" || !regResp.Data.VerificationRequired {
+		t.Errorf("unexpected register response: %+v", regResp)
+	}
+
+	// 3. Attempting email sign-in before OTP verification is blocked (403 EMAIL_VERIFICATION_REQUIRED)
+	recLoginUnverified := postJSON(router, signInEmailPath, dto.EmailSignInRequest{
+		Email:    "new.patient+01@example.com",
+		Password: "StrongPassword1!",
+	})
+	if recLoginUnverified.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unverified login, got %d: %s", recLoginUnverified.Code, recLoginUnverified.Body.String())
+	}
+	var loginErr response.ErrorResponse
+	_ = json.Unmarshal(recLoginUnverified.Body.Bytes(), &loginErr)
+	if loginErr.Error.Code != string(autherrors.EMAIL_VERIFICATION_REQUIRED) {
+		t.Errorf("expected error code %s, got %s", autherrors.EMAIL_VERIFICATION_REQUIRED, loginErr.Error.Code)
+	}
+
+	// 4. Duplicate registration rejected safely with 409 REGISTRATION_CONFLICT
+	recDup := postJSON(router, registrationsPath, dto.RegisterRequest{
+		Email:    "new.patient+01@example.com",
+		Password: "StrongPassword1!",
+	})
+	if recDup.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate email, got %d: %s", recDup.Code, recDup.Body.String())
+	}
+
+	// 5. Reject RFC display-name email ("Alice <a@b.com>") and overly long full_name (> 255)
+	recDisplayEmail := postJSON(router, registrationsPath, dto.RegisterRequest{
+		Email:    "Alice <alice@example.com>",
+		Password: "StrongPassword1!",
+	})
+	if recDisplayEmail.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for display-name email, got %d", recDisplayEmail.Code)
+	}
+
+	recLongName := postJSON(router, registrationsPath, dto.RegisterRequest{
+		Email:    "longname@example.com",
+		Password: "StrongPassword1!",
+		FullName: strings.Repeat("a", 256),
+	})
+	if recLongName.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for full_name > 255 runes, got %d", recLongName.Code)
+	}
+}
+
+type mockMailCapture struct {
+	mu       sync.Mutex
+	messages []struct {
+		To      string
+		Subject string
+		Body    string
+	}
+	failNext bool
+}
+
+func (m *mockMailCapture) Send(_ context.Context, toEmail, subject, textBody string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failNext {
+		m.failNext = false
+		return fmt.Errorf("simulated transient mail delivery error")
+	}
+	m.messages = append(m.messages, struct {
+		To      string
+		Subject string
+		Body    string
+	}{To: toEmail, Subject: subject, Body: textBody})
+	return nil
+}
+
+func (m *mockMailCapture) lastCode() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.messages) == 0 {
+		return ""
+	}
+	body := m.messages[len(m.messages)-1].Body
+	for _, token := range strings.Fields(body) {
+		if len(token) == 6 {
+			allDigits := true
+			for _, ch := range token {
+				if ch < '0' || ch > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return token
+			}
+		}
+	}
+	return ""
+}
+
+// TestOTPProviderAndMailAdapters verifies OTP crypto generation, hash verify, and email adapter selection/HTTP delivery.
+func TestOTPProviderAndMailAdapters(t *testing.T) {
+	p := otp.NewDefaultOTPProvider(6)
+	code, err := p.Generate(context.Background())
+	if err != nil || len(code) != 6 {
+		t.Fatalf("expected 6-digit OTP, got %q, err=%v", code, err)
+	}
+	hashed, err := p.Hash(code)
+	if err != nil || hashed == "" || hashed == code {
+		t.Fatalf("expected hashed OTP distinct from raw code")
+	}
+	if !p.Verify(code, hashed) || p.Verify("000000", hashed) && code != "000000" {
+		t.Errorf("unexpected OTP verify behavior")
+	}
+
+	// Verify NewEmailSender switches cleanly across Brevo HTTP API -> SMTP -> Log fallback
+	if _, ok := otp.NewEmailSender(config.MailConfig{APIKey: "xkeysib_test", APIURL: "https://example.com"}).(*otp.BrevoMailSender); !ok {
+		t.Errorf("expected BrevoMailSender when APIKey is configured")
+	}
+	if _, ok := otp.NewEmailSender(config.MailConfig{SMTPHost: "smtp.gmail.com", SMTPPort: "587"}).(*otp.SMTPSender); !ok {
+		t.Errorf("expected SMTPSender when SMTPHost is configured")
+	}
+	if _, ok := otp.NewEmailSender(config.MailConfig{}).(*otp.LogEmailSender); !ok {
+		t.Errorf("expected LogEmailSender fallback when neither APIKey nor SMTPHost is set")
+	}
+
+	// Verify BrevoMailSender delivers expected Brevo JSON payload & api-key header via httptest
+	var gotAPIKey, gotSenderEmail, gotToEmail, gotSubject, gotText string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey = r.Header.Get("api-key")
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if sender, ok := payload["sender"].(map[string]any); ok {
+			gotSenderEmail, _ = sender["email"].(string)
+		}
+		if toList, ok := payload["to"].([]any); ok && len(toList) > 0 {
+			if first, ok := toList[0].(map[string]any); ok {
+				gotToEmail, _ = first["email"].(string)
+			}
+		}
+		gotSubject, _ = payload["subject"].(string)
+		gotText, _ = payload["textContent"].(string)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	brevoSender := &otp.BrevoMailSender{
+		APIURL:    srv.URL,
+		APIKey:    "xkeysib_secret_key",
+		FromEmail: "sender@example.com",
+		FromName:  "HealMata",
+		Client:    srv.Client(),
+	}
+	if err := brevoSender.Send(context.Background(), "patient@example.com\r\n", "Test\nSubject", "Code: 123456"); err != nil {
+		t.Fatalf("BrevoMailSender.Send failed: %v", err)
+	}
+	if gotAPIKey != "xkeysib_secret_key" || gotSenderEmail != "sender@example.com" || gotToEmail != "patient@example.com" || gotSubject != "TestSubject" || gotText != "Code: 123456" {
+		t.Errorf("unexpected Brevo request: key=%q sender=%q to=%q subj=%q text=%q", gotAPIKey, gotSenderEmail, gotToEmail, gotSubject, gotText)
+	}
+	if err := (&otp.BrevoMailSender{APIURL: srv.URL, APIKey: "xkeysib_secret_key"}).Send(context.Background(), "patient@example.com", "Subj", "Body"); err == nil {
+		t.Errorf("expected error when MAIL_FROM_EMAIL is empty")
+	}
+
+	// Verify SMTPSender enforces bounded timeout on silent server and honors canceled context
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to open silent tcp listener: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr == nil {
+			defer conn.Close()
+			time.Sleep(300 * time.Millisecond)
+		}
+	}()
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	smtpTimeoutSender := &otp.SMTPSender{
+		Host:      host,
+		Port:      port,
+		FromEmail: "sender@example.com",
+		Timeout:   40 * time.Millisecond,
+	}
+	if err := smtpTimeoutSender.Send(context.Background(), "patient@example.com", "Test", "Body"); err == nil {
+		t.Errorf("expected SMTPSender to time out against silent server")
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := smtpTimeoutSender.Send(canceledCtx, "patient@example.com", "Test", "Body"); err == nil {
+		t.Errorf("expected SMTPSender to fail immediately on canceled context")
+	}
+}
+
+// TestEmailVerificationAndRecoveryContract exercises the full s23 -> s24 -> s02 -> s25 -> token revocation lifecycle.
+func TestEmailVerificationAndRecoveryContract(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	repo := newMockAuthRepo()
+	mailer := &mockMailCapture{}
+	svc := service.NewAuthServiceWithOTP(
+		repo,
+		newMockStrategies(),
+		testJWTSecret,
+		15*time.Minute,
+		7*24*time.Hour,
+		otp.NewDefaultOTPProvider(6),
+		mailer,
+		service.OTPPolicy{
+			Expiry:      5 * time.Minute,
+			MaxAttempts: 5,
+			Cooldown:    1 * time.Millisecond,
+		},
+	)
+	authMW := middleware.RequireAuth(testJWTSecret, repo)
+	auth.InitModuleWithService(r, svc, authMW)
+
+	// 1. Register -> dispatches s24 verification OTP
+	recReg := postJSON(r, registrationsPath, dto.RegisterRequest{
+		Email:    "verify_flow@example.com",
+		Password: "InitPassword1!",
+	})
+	if recReg.Code != http.StatusCreated {
+		t.Fatalf("register expected 201, got %d: %s", recReg.Code, recReg.Body.String())
+	}
+	verifyCode := mailer.lastCode()
+	if len(verifyCode) != 6 {
+		t.Fatalf("expected 6-digit verification email code, got %q", verifyCode)
+	}
+
+	// 2. Confirm with wrong OTP 5 times -> locks out on 6th attempt even with real code
+	for i := 0; i < 5; i++ {
+		recWrong := postJSON(r, emailVerifyConfirmPath, dto.ConfirmEmailVerificationRequest{
+			Email: "verify_flow@example.com",
+			Code:  "999999",
+		})
+		if recWrong.Code != http.StatusBadRequest {
+			t.Fatalf("wrong OTP attempt %d: expected 400, got %d", i+1, recWrong.Code)
+		}
+	}
+	recLocked := postJSON(r, emailVerifyConfirmPath, dto.ConfirmEmailVerificationRequest{
+		Email: "verify_flow@example.com",
+		Code:  verifyCode,
+	})
+	if recLocked.Code != http.StatusBadRequest {
+		t.Fatalf("expected locked OTP after max attempts, got %d", recLocked.Code)
+	}
+
+	// 3. Resend verification OTP (s24) -> confirm succeeds
+	time.Sleep(5 * time.Millisecond)
+	recResend := postJSON(r, emailVerifyPath, dto.EmailVerificationRequest{
+		Email: "verify_flow@example.com",
+	})
+	if recResend.Code != http.StatusOK {
+		t.Fatalf("resend verification expected 200, got %d", recResend.Code)
+	}
+	newVerifyCode := mailer.lastCode()
+	recConfirm := postJSON(r, emailVerifyConfirmPath, dto.ConfirmEmailVerificationRequest{
+		Email: "verify_flow@example.com",
+		Code:  newVerifyCode,
+	})
+	if recConfirm.Code != http.StatusOK {
+		t.Fatalf("confirm verification expected 200, got %d: %s", recConfirm.Code, recConfirm.Body.String())
+	}
+
+	// 4. Replay verified OTP fails
+	recReplay := postJSON(r, emailVerifyConfirmPath, dto.ConfirmEmailVerificationRequest{
+		Email: "verify_flow@example.com",
+		Code:  newVerifyCode,
+	})
+	if recReplay.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 on OTP replay, got %d", recReplay.Code)
+	}
+
+	// 5. Verified user can now sign in (200 OK)
+	recLogin := postJSON(r, signInEmailPath, dto.EmailSignInRequest{
+		Email:    "verify_flow@example.com",
+		Password: "InitPassword1!",
+	})
+	if recLogin.Code != http.StatusOK {
+		t.Fatalf("expected 200 login after verify, got %d: %s", recLogin.Code, recLogin.Body.String())
+	}
+	var loginResp struct {
+		Data struct {
+			Session dto.SessionData `json:"session"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recLogin.Body.Bytes(), &loginResp)
+	oldRefresh := loginResp.Data.Session.RefreshToken
+
+	// 6. Password Recovery (s25): request OTP -> confirm reset -> revokes old session
+	recRecov := postJSON(r, recoveryPath, dto.AccountRecoveryRequest{
+		Email: "verify_flow@example.com",
+	})
+	if recRecov.Code != http.StatusOK {
+		t.Fatalf("recovery expected 200, got %d", recRecov.Code)
+	}
+	recovCode := mailer.lastCode()
+	if len(recovCode) != 6 {
+		t.Fatalf("expected 6-digit recovery OTP, got %q", recovCode)
+	}
+
+	recReset := postJSON(r, recoveryConfirmPath, dto.ConfirmRecoveryRequest{
+		Email:       "verify_flow@example.com",
+		Code:        recovCode,
+		NewPassword: "ResetPassword99@",
+	})
+	if recReset.Code != http.StatusOK {
+		t.Fatalf("recovery confirm expected 200, got %d: %s", recReset.Code, recReset.Body.String())
+	}
+
+	// Old refresh token MUST be revoked (401 SESSION_REVOKED)
+	recOldRestore := postJSON(r, restorePath, dto.RestoreSessionRequest{
+		RefreshToken: oldRefresh,
+	})
+	if recOldRestore.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 SESSION_REVOKED on old refresh token after password reset, got %d", recOldRestore.Code)
+	}
+
+	// Old password fails, new password succeeds
+	recOldPass := postJSON(r, signInEmailPath, dto.EmailSignInRequest{
+		Email:    "verify_flow@example.com",
+		Password: "InitPassword1!",
+	})
+	if recOldPass.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 with old password after reset, got %d", recOldPass.Code)
+	}
+	recNewPass := postJSON(r, signInEmailPath, dto.EmailSignInRequest{
+		Email:    "verify_flow@example.com",
+		Password: "ResetPassword99@",
+	})
+	if recNewPass.Code != http.StatusOK {
+		t.Errorf("expected 200 with new password after reset, got %d", recNewPass.Code)
+	}
+}
+
+// TestGetSessionContract verifies GET /auth/session auth guard and onboarding/verification next_step computation.
+func TestGetSessionContract(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	repo := newMockAuthRepo()
+	svc := service.NewAuthService(repo, newMockStrategies(), testJWTSecret, 15*time.Minute, 7*24*time.Hour)
+	authMW := middleware.RequireAuth(testJWTSecret, repo)
+	auth.InitModuleWithService(r, svc, authMW)
+
+	// 1. Missing Authorization header -> 401 AUTH_UNAUTHORIZED
+	recUnauth := httptest.NewRecorder()
+	reqUnauth := httptest.NewRequest(http.MethodGet, sessionPath, nil)
+	r.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", recUnauth.Code)
+	}
+
+	// Sign in seeded active user (FirstSetupCompleted: false, EmailVerifiedAt: non-nil) -> COMPLETE_PROFILE
+	recSignIn := postJSON(r, signInEmailPath, dto.EmailSignInRequest{
+		Email:    "test@example.com",
+		Password: "CorrectPassword123!",
+	})
+	if recSignIn.Code != http.StatusOK {
+		t.Fatalf("sign-in failed: %d %s", recSignIn.Code, recSignIn.Body.String())
+	}
+	var signInResp struct {
+		Data dto.AuthSuccessData `json:"data"`
+	}
+	_ = json.Unmarshal(recSignIn.Body.Bytes(), &signInResp)
+	accessToken := signInResp.Data.Session.AccessToken
+
+	// 2. Valid Bearer token, onboarding incomplete -> 200 SESSION_VALID, next_step=COMPLETE_PROFILE
+	recIncomplete := httptest.NewRecorder()
+	reqIncomplete := httptest.NewRequest(http.MethodGet, sessionPath, nil)
+	reqIncomplete.Header.Set("Authorization", "Bearer "+accessToken)
+	r.ServeHTTP(recIncomplete, reqIncomplete)
+	if recIncomplete.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid token, got %d: %s", recIncomplete.Code, recIncomplete.Body.String())
+	}
+	var sessResp struct {
+		Success bool                   `json:"success"`
+		Message string                 `json:"message"`
+		Data    dto.CurrentSessionData `json:"data"`
+	}
+	if err := json.Unmarshal(recIncomplete.Body.Bytes(), &sessResp); err != nil {
+		t.Fatalf("decode session response failed: %v", err)
+	}
+	if !sessResp.Success || sessResp.Message != dto.MessageSessionValid {
+		t.Errorf("unexpected envelope: success=%v message=%s", sessResp.Success, sessResp.Message)
+	}
+	if !sessResp.Data.Authenticated || !sessResp.Data.EmailVerified || sessResp.Data.NextStep != dto.NextStepCompleteProfile {
+		t.Errorf("expected authenticated=true email_verified=true next_step=COMPLETE_PROFILE, got %+v", sessResp.Data)
+	}
+
+	// 3. After onboarding completion -> next_step=READY
+	repo.mu.Lock()
+	repo.users["test@example.com"].FirstSetupCompleted = true
+	repo.mu.Unlock()
+
+	recReady := httptest.NewRecorder()
+	reqReady := httptest.NewRequest(http.MethodGet, sessionPath, nil)
+	reqReady.Header.Set("Authorization", "Bearer "+accessToken)
+	r.ServeHTTP(recReady, reqReady)
+	if recReady.Code != http.StatusOK {
+		t.Fatalf("expected 200 when ready, got %d", recReady.Code)
+	}
+	var readyResp struct {
+		Data dto.CurrentSessionData `json:"data"`
+	}
+	_ = json.Unmarshal(recReady.Body.Bytes(), &readyResp)
+	if readyResp.Data.NextStep != dto.NextStepReady {
+		t.Errorf("expected next_step=READY, got %s", readyResp.Data.NextStep)
+	}
+}
+
+// TestOTPResendNotBlockedAfterMailFailure verifies failed OTP email delivery cleans up the undelivered OTP so retry works immediately despite cooldown.
+func TestOTPResendNotBlockedAfterMailFailure(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	repo := newMockAuthRepo()
+	mailer := &mockMailCapture{failNext: true}
+	svc := service.NewAuthServiceWithOTP(
+		repo,
+		newMockStrategies(),
+		testJWTSecret,
+		15*time.Minute,
+		7*24*time.Hour,
+		otp.NewDefaultOTPProvider(6),
+		mailer,
+		service.OTPPolicy{
+			Expiry:      5 * time.Minute,
+			MaxAttempts: 5,
+			Cooldown:    1 * time.Minute,
+		},
+	)
+	auth.InitModuleWithService(r, svc, middleware.RequireAuth(testJWTSecret, repo))
+
+	// 1. Register fails initial email send silently (logs error) and removes undelivered OTP
+	recReg := postJSON(r, registrationsPath, dto.RegisterRequest{
+		Email:    "retry_mail@example.com",
+		Password: "InitPassword1!",
+	})
+	if recReg.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", recReg.Code)
+	}
+	if got := mailer.lastCode(); got != "" {
+		t.Fatalf("expected no delivered OTP after simulated failure, got %q", got)
+	}
+
+	// 2. Immediate resend within 60s cooldown MUST succeed and send a real OTP
+	recResend := postJSON(r, emailVerifyPath, dto.EmailVerificationRequest{
+		Email: "retry_mail@example.com",
+	})
+	if recResend.Code != http.StatusOK {
+		t.Fatalf("expected 200 on resend, got %d", recResend.Code)
+	}
+	code := mailer.lastCode()
+	if len(code) != 6 {
+		t.Fatalf("expected 6-digit OTP delivered on immediate retry, got %q", code)
+	}
+
+	// 3. Confirm with newly delivered OTP succeeds
+	recConfirm := postJSON(r, emailVerifyConfirmPath, dto.ConfirmEmailVerificationRequest{
+		Email: "retry_mail@example.com",
+		Code:  code,
+	})
+	if recConfirm.Code != http.StatusOK {
+		t.Fatalf("expected 200 on confirm after retry, got %d: %s", recConfirm.Code, recConfirm.Body.String())
 	}
 }

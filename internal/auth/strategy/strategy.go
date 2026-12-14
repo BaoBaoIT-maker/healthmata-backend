@@ -23,13 +23,12 @@ type ProviderStrategy interface {
 	Verify(ctx context.Context, token string, nonce string) (*ProviderIdentity, error)
 }
 
-// Registry maps provider names ("google", "facebook") to their respective strategy implementations.
+// Registry maps provider names (e.g. "google") to their respective strategy implementations.
 type Registry map[string]ProviderStrategy
 
 // NewDefaultRegistry builds the production strategy registry wired with environment credentials.
-func NewDefaultRegistry(googleClientID, facebookAppID, facebookAppSecret string, client *http.Client) Registry {
+func NewDefaultRegistry(googleClientID string, client *http.Client) Registry {
 	return Registry{
-		"google":   NewGoogleStrategy(googleClientID, client),
-		"facebook": NewFacebookStrategy(facebookAppID, facebookAppSecret, client),
+		"google": NewGoogleStrategy(googleClientID, client),
 	}
 }

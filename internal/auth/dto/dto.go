@@ -6,10 +6,20 @@ const (
 	StatusOK                   = "ok"
 	MessageSignInSuccess       = "SIGN_IN_SUCCESS"
 	MessageSocialSignInSuccess = "SOCIAL_SIGN_IN_SUCCESS"
-	MessageRecoverySent        = "RECOVERY_INSTRUCTIONS_SENT"
-	MessageSessionRestored     = "SESSION_RESTORED"
-	MessageProviderLinked      = "PROVIDER_LINKED_SUCCESS"
-	MessageLogoutSuccess       = "LOGOUT_SUCCESS"
+	MessageRecoverySent         = "RECOVERY_INSTRUCTIONS_SENT"
+	MessagePasswordResetSuccess = "PASSWORD_RESET_SUCCESS"
+	MessageEmailVerifySent      = "EMAIL_VERIFICATION_SENT"
+	MessageEmailVerified        = "EMAIL_VERIFIED"
+	MessageSessionRestored      = "SESSION_RESTORED"
+	MessageSessionValid         = "SESSION_VALID"
+	MessageProviderLinked       = "PROVIDER_LINKED_SUCCESS"
+	MessageLogoutSuccess        = "LOGOUT_SUCCESS"
+	MessageRegistrationSuccess  = "REGISTRATION_VERIFICATION_REQUIRED"
+	DeliveryChannelEmail        = "email"
+
+	NextStepVerifyEmail     = "VERIFY_EMAIL"
+	NextStepCompleteProfile = "COMPLETE_PROFILE"
+	NextStepReady           = "READY"
 )
 
 // HealthResponse represents the payload returned by GET /auth/health.
@@ -74,6 +84,14 @@ type AuthSuccessData struct {
 	User    UserData    `json:"user"`
 }
 
+// CurrentSessionData represents the current authenticated session and gate status for GET /auth/session.
+type CurrentSessionData struct {
+	Authenticated bool     `json:"authenticated"`
+	EmailVerified bool     `json:"email_verified"`
+	NextStep      string   `json:"next_step"`
+	User          UserData `json:"user"`
+}
+
 // RecoveryData represents the generic response payload for account recovery.
 type RecoveryData struct {
 	DeliveryChannel          string `json:"delivery_channel"`
@@ -95,4 +113,47 @@ type LogoutRequest struct {
 // LogoutData represents the response payload for successful session revocation.
 type LogoutData struct {
 	LoggedOutAt string `json:"logged_out_at"`
+}
+
+// RegisterRequest represents input for POST /auth/registrations.
+type RegisterRequest struct {
+	Email    string `json:"email" binding:"required"`
+	Password string `json:"password" binding:"required"`
+	FullName string `json:"full_name,omitempty"`
+}
+
+// RegisterData represents the response payload for s23 email registration pending s24 verification.
+type RegisterData struct {
+	Email                string `json:"email"`
+	VerificationRequired bool   `json:"verification_required"`
+}
+
+// EmailVerificationRequest represents input for POST /auth/email-verifications.
+type EmailVerificationRequest struct {
+	Email string `json:"email" binding:"required"`
+}
+
+// ConfirmEmailVerificationRequest represents input for POST /auth/email-verifications/confirm.
+type ConfirmEmailVerificationRequest struct {
+	Email string `json:"email" binding:"required"`
+	Code  string `json:"code" binding:"required"`
+}
+
+// EmailVerifiedData represents the response payload after successful s24 verification.
+type EmailVerifiedData struct {
+	Email    string `json:"email"`
+	Verified bool   `json:"verified"`
+}
+
+// ConfirmRecoveryRequest represents input for POST /auth/recoveries/confirm.
+type ConfirmRecoveryRequest struct {
+	Email       string `json:"email" binding:"required"`
+	Code        string `json:"code" binding:"required"`
+	NewPassword string `json:"new_password" binding:"required"`
+}
+
+// PasswordResetData represents the response payload after successful s25 password reset.
+type PasswordResetData struct {
+	Email           string `json:"email"`
+	SessionsRevoked bool   `json:"sessions_revoked"`
 }

@@ -13,6 +13,7 @@ import (
 	authrepo "healthmata/internal/auth/repository"
 	"healthmata/internal/config"
 	"healthmata/internal/medication"
+	"healthmata/internal/profile"
 	"healthmata/pkg/middleware"
 )
 
@@ -58,6 +59,7 @@ func main() {
 	if cfg.APIPrefix != "" {
 		apiGroup := router.Group(cfg.APIPrefix)
 		authHandler := auth.InitModule(apiGroup, db, cfg)
+		profile.InitModule(apiGroup, db, authMW)
 		medication.InitModule(apiGroup, db, authMW)
 
 		// Root domain health check reusing authHandler.Health (Option B)

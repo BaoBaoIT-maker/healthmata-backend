@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -12,9 +13,11 @@ import (
 	"healthmata/internal/auth/dto"
 	autherrors "healthmata/internal/auth/errors"
 	"healthmata/internal/auth/model"
+	"healthmata/internal/auth/otp"
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/strategy"
 	"healthmata/internal/auth/token"
+	"healthmata/internal/auth/validator"
 	"healthmata/internal/config"
 )
 
@@ -42,6 +45,11 @@ type AuthService interface {
 	HealthCheck(ctx context.Context) dto.HealthResponse
 	NormalizeEmail(rawEmail string) string
 	CheckEmailExists(ctx context.Context, rawEmail string) (bool, error)
+	RegisterByEmail(ctx context.Context, req dto.RegisterRequest) (*dto.RegisterData, error)
+	RequestEmailVerification(ctx context.Context, rawEmail string) (*dto.RecoveryData, error)
+	ConfirmEmailVerification(ctx context.Context, req dto.ConfirmEmailVerificationRequest) (*dto.EmailVerifiedData, error)
+	RequestPasswordRecovery(ctx context.Context, rawEmail string) (*dto.RecoveryData, error)
+	ConfirmPasswordRecovery(ctx context.Context, req dto.ConfirmRecoveryRequest) (*dto.PasswordResetData, error)
 	AuthenticateByEmail(ctx context.Context, email, password string) (*model.User, error)
 	AuthenticateBySocial(ctx context.Context, req dto.SocialSignInRequest) (*model.User, error)
 	CreateUserSession(ctx context.Context, user *model.User, deviceID, platform, ip, userAgent string) (*dto.SessionData, error)
@@ -50,22 +58,60 @@ type AuthService interface {
 	Logout(ctx context.Context, currentUser *model.User, req dto.LogoutRequest) (*dto.LogoutData, error)
 }
 
-type authService struct {
-	repo          repository.AuthRepository
-	strategies    strategy.Registry
-	jwtSecret     string
-	accessExpiry  time.Duration
-	refreshExpiry time.Duration
+// OTPPolicy configures expiration, attempt limits, and resend cooldown for verification codes.
+type OTPPolicy struct {
+	Expiry      time.Duration
+	MaxAttempts int
+	Cooldown    time.Duration
 }
 
-// NewAuthService creates a new AuthService wired with an AuthRepository, a Registry of token strategies, and JWT session configuration.
-// Panics if repo is nil — a nil repository is a programmer error, not a runtime condition.
+type authService struct {
+	repo           repository.AuthRepository
+	strategies     strategy.Registry
+	otpProvider    otp.OTPProvider
+	mailer         otp.EmailSender
+	jwtSecret      string
+	accessExpiry   time.Duration
+	refreshExpiry  time.Duration
+	otpExpiry      time.Duration
+	otpMaxAttempts int
+	otpCooldown    time.Duration
+}
+
+// NewAuthService creates a new AuthService using default OTP and log-fallback mail settings.
 func NewAuthService(
 	repo repository.AuthRepository,
 	strategies strategy.Registry,
 	jwtSecret string,
 	accessExpiry time.Duration,
 	refreshExpiry time.Duration,
+) AuthService {
+	return NewAuthServiceWithOTP(
+		repo,
+		strategies,
+		jwtSecret,
+		accessExpiry,
+		refreshExpiry,
+		otp.NewDefaultOTPProvider(config.DefaultOTPLength),
+		&otp.LogEmailSender{},
+		OTPPolicy{
+			Expiry:      config.DefaultOTPExpiry,
+			MaxAttempts: config.DefaultOTPMaxAttempts,
+			Cooldown:    config.DefaultOTPCooldown,
+		},
+	)
+}
+
+// NewAuthServiceWithOTP constructs an AuthService with injected OTP provider and email delivery adapter.
+func NewAuthServiceWithOTP(
+	repo repository.AuthRepository,
+	strategies strategy.Registry,
+	jwtSecret string,
+	accessExpiry time.Duration,
+	refreshExpiry time.Duration,
+	otpProvider otp.OTPProvider,
+	mailer otp.EmailSender,
+	otpPolicy OTPPolicy,
 ) AuthService {
 	if repo == nil {
 		panic("auth: NewAuthService requires a non-nil AuthRepository")
@@ -82,12 +128,32 @@ func NewAuthService(
 	if refreshExpiry <= 0 {
 		refreshExpiry = config.DefaultJWTRefreshExp
 	}
+	if otpProvider == nil {
+		otpProvider = otp.NewDefaultOTPProvider(config.DefaultOTPLength)
+	}
+	if mailer == nil {
+		mailer = &otp.LogEmailSender{}
+	}
+	if otpPolicy.Expiry <= 0 {
+		otpPolicy.Expiry = config.DefaultOTPExpiry
+	}
+	if otpPolicy.MaxAttempts <= 0 {
+		otpPolicy.MaxAttempts = config.DefaultOTPMaxAttempts
+	}
+	if otpPolicy.Cooldown <= 0 {
+		otpPolicy.Cooldown = config.DefaultOTPCooldown
+	}
 	return &authService{
-		repo:          repo,
-		strategies:    strategies,
-		jwtSecret:     jwtSecret,
-		accessExpiry:  accessExpiry,
-		refreshExpiry: refreshExpiry,
+		repo:           repo,
+		strategies:     strategies,
+		otpProvider:    otpProvider,
+		mailer:         mailer,
+		jwtSecret:      jwtSecret,
+		accessExpiry:   accessExpiry,
+		refreshExpiry:  refreshExpiry,
+		otpExpiry:      otpPolicy.Expiry,
+		otpMaxAttempts: otpPolicy.MaxAttempts,
+		otpCooldown:    otpPolicy.Cooldown,
 	}
 }
 
@@ -152,10 +218,238 @@ func (s *authService) AuthenticateByEmail(ctx context.Context, email, password s
 		return nil, autherrors.ErrAccountDisabled
 	}
 
+	// Enforce AUTH-03 Option B: email sign-in requires verified email
+	if user.EmailVerifiedAt == nil {
+		return nil, autherrors.ErrEmailNotVerified
+	}
+
 	return user, nil
 }
 
-// AuthenticateBySocial performs server-side identity verification for Google/Facebook (HM-SCR-02-BE-03):
+// RegisterByEmail creates a new unverified email/password account complying with AUTH-02 and AUTH-03 Option B.
+func (s *authService) RegisterByEmail(ctx context.Context, req dto.RegisterRequest) (*dto.RegisterData, error) {
+	normalized := NormalizeEmail(req.Email)
+
+	if err := validator.ValidatePassword(req.Password); err != nil {
+		return nil, autherrors.ErrWeakPassword
+	}
+
+	exists, err := s.repo.ExistsByEmail(ctx, normalized)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		return nil, autherrors.ErrEmailAlreadyExists
+	}
+
+	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
+	}
+	passwordHash := string(hashedBytes)
+
+	var fullName *string
+	if trimmedName := strings.TrimSpace(req.FullName); trimmedName != "" {
+		if err := validator.ValidateFullName(trimmedName); err != nil {
+			return nil, autherrors.ErrValidationFailed
+		}
+		fullName = &trimmedName
+	}
+
+	newUser := &model.User{
+		FullName:            fullName,
+		Email:               &normalized,
+		PasswordHash:        &passwordHash,
+		Status:              model.UserStatusActive,
+		FirstSetupCompleted: false,
+		EmailVerifiedAt:     nil, // Requires OTP verification in s24 before login
+	}
+
+	if err := s.repo.CreateUser(ctx, newUser); err != nil {
+		if errors.Is(err, repository.ErrEmailAlreadyExists) {
+			return nil, autherrors.ErrEmailAlreadyExists
+		}
+		return nil, err
+	}
+
+	if err := s.issueAndSendOTP(ctx, normalized, model.OTPPurposeEmailVerify); err != nil {
+		// User exists; log safe metadata and error cause without OTP/email PII so s24 resend can recover.
+		slog.WarnContext(ctx, "otp_initial_delivery_failed", "purpose", model.OTPPurposeEmailVerify, "error", err)
+	}
+
+	return &dto.RegisterData{
+		Email:                normalized,
+		VerificationRequired: true,
+	}, nil
+}
+
+// RequestEmailVerification dispatches a verification OTP when the account exists, is active, and is unverified.
+func (s *authService) RequestEmailVerification(ctx context.Context, rawEmail string) (*dto.RecoveryData, error) {
+	normalized := NormalizeEmail(rawEmail)
+	user, err := s.repo.FindByEmail(ctx, normalized)
+	if err == nil && user != nil && user.Status == model.UserStatusActive && user.EmailVerifiedAt == nil {
+		if sendErr := s.issueAndSendOTP(ctx, normalized, model.OTPPurposeEmailVerify); sendErr != nil {
+			slog.WarnContext(ctx, "otp_delivery_failed", "purpose", model.OTPPurposeEmailVerify, "error", sendErr)
+		}
+	}
+
+	return &dto.RecoveryData{
+		DeliveryChannel:          dto.DeliveryChannelEmail,
+		ResendAvailableInSeconds: int(s.otpCooldown.Seconds()),
+	}, nil
+}
+
+// ConfirmEmailVerification validates the s24 OTP code and marks the user's email verified atomically.
+func (s *authService) ConfirmEmailVerification(ctx context.Context, req dto.ConfirmEmailVerificationRequest) (*dto.EmailVerifiedData, error) {
+	normalized := NormalizeEmail(req.Email)
+	otpReq, err := s.verifyOTPChallenge(ctx, normalized, model.OTPPurposeEmailVerify, req.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	user, err := s.repo.FindByEmail(ctx, normalized)
+	if err != nil {
+		return nil, autherrors.ErrInvalidOrExpiredOTP
+	}
+	if user.Status == model.UserStatusDisabled || user.Status == model.UserStatusDeleted {
+		return nil, autherrors.ErrAccountDisabled
+	}
+
+	if err := s.repo.VerifyEmailAndConsumeOTP(ctx, user.ID, otpReq.ID); err != nil {
+		if errors.Is(err, repository.ErrOTPAlreadyConsumed) {
+			return nil, autherrors.ErrInvalidOrExpiredOTP
+		}
+		return nil, err
+	}
+
+	return &dto.EmailVerifiedData{
+		Email:    normalized,
+		Verified: true,
+	}, nil
+}
+
+// RequestPasswordRecovery sends a recovery OTP if the account is active, always returning a generic response.
+func (s *authService) RequestPasswordRecovery(ctx context.Context, rawEmail string) (*dto.RecoveryData, error) {
+	normalized := NormalizeEmail(rawEmail)
+	user, err := s.repo.FindByEmail(ctx, normalized)
+	if err == nil && user != nil && user.Status == model.UserStatusActive {
+		if sendErr := s.issueAndSendOTP(ctx, normalized, model.OTPPurposePasswordRecovery); sendErr != nil {
+			slog.WarnContext(ctx, "otp_delivery_failed", "purpose", model.OTPPurposePasswordRecovery, "error", sendErr)
+		}
+	}
+
+	return &dto.RecoveryData{
+		DeliveryChannel:          dto.DeliveryChannelEmail,
+		ResendAvailableInSeconds: int(s.otpCooldown.Seconds()),
+	}, nil
+}
+
+// ConfirmPasswordRecovery validates the s25 OTP and new password, updates password_hash, and revokes all active sessions.
+func (s *authService) ConfirmPasswordRecovery(ctx context.Context, req dto.ConfirmRecoveryRequest) (*dto.PasswordResetData, error) {
+	normalized := NormalizeEmail(req.Email)
+	if err := validator.ValidatePassword(req.NewPassword); err != nil {
+		return nil, autherrors.ErrWeakPassword
+	}
+
+	otpReq, err := s.verifyOTPChallenge(ctx, normalized, model.OTPPurposePasswordRecovery, req.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	user, err := s.repo.FindByEmail(ctx, normalized)
+	if err != nil {
+		return nil, autherrors.ErrInvalidOrExpiredOTP
+	}
+	if user.Status == model.UserStatusDisabled || user.Status == model.UserStatusDeleted {
+		return nil, autherrors.ErrAccountDisabled
+	}
+
+	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.repo.ResetPasswordAndConsumeOTP(ctx, user.ID, otpReq.ID, string(hashedBytes)); err != nil {
+		if errors.Is(err, repository.ErrOTPAlreadyConsumed) {
+			return nil, autherrors.ErrInvalidOrExpiredOTP
+		}
+		return nil, err
+	}
+
+	return &dto.PasswordResetData{
+		Email:           normalized,
+		SessionsRevoked: true,
+	}, nil
+}
+
+func (s *authService) issueAndSendOTP(ctx context.Context, normalizedEmail, purpose string) error {
+	now := time.Now().UTC()
+	// Anti-abuse cooldown: silently avoid resending only while an unexpired code was recently delivered.
+	latest, err := s.repo.FindLatestOTPRequest(ctx, normalizedEmail, purpose)
+	if err == nil && latest != nil && latest.VerifiedAt == nil && now.Before(latest.ExpiresAt) && now.Sub(latest.CreatedAt) < s.otpCooldown {
+		return nil
+	}
+	if err != nil && !errors.Is(err, repository.ErrOTPNotFound) {
+		return err
+	}
+
+	rawCode, err := s.otpProvider.Generate(ctx)
+	if err != nil {
+		return err
+	}
+	codeHash, err := s.otpProvider.Hash(rawCode)
+	if err != nil {
+		return err
+	}
+
+	otpModel := &model.OTPRequest{
+		Identifier: normalizedEmail,
+		OTPHash:    codeHash,
+		Purpose:    purpose,
+		ExpiresAt:  now.Add(s.otpExpiry),
+	}
+	if err := s.repo.CreateOTPRequest(ctx, otpModel); err != nil {
+		return err
+	}
+
+	subject, body := formatOTPEmail(purpose, rawCode, int(s.otpExpiry.Minutes()))
+	if err := s.mailer.Send(ctx, normalizedEmail, subject, body); err != nil {
+		// Remove undelivered OTP so failed mail transport does not trap the user in a 60s resend cooldown.
+		_ = s.repo.DeleteOTPRequest(ctx, otpModel.ID)
+		return err
+	}
+	return nil
+}
+
+func (s *authService) verifyOTPChallenge(ctx context.Context, normalizedEmail, purpose, rawCode string) (*model.OTPRequest, error) {
+	otpReq, err := s.repo.FindLatestOTPRequest(ctx, normalizedEmail, purpose)
+	if err != nil {
+		return nil, autherrors.ErrInvalidOrExpiredOTP
+	}
+
+	now := time.Now().UTC()
+	if otpReq.VerifiedAt != nil || now.After(otpReq.ExpiresAt) || otpReq.Attempts >= s.otpMaxAttempts {
+		return nil, autherrors.ErrInvalidOrExpiredOTP
+	}
+
+	if !s.otpProvider.Verify(rawCode, otpReq.OTPHash) {
+		_, _ = s.repo.IncrementOTPAttempts(ctx, otpReq.ID)
+		return nil, autherrors.ErrInvalidOrExpiredOTP
+	}
+
+	return otpReq, nil
+}
+
+func formatOTPEmail(purpose, code string, expiryMinutes int) (string, string) {
+	if purpose == model.OTPPurposeEmailVerify {
+		return "HealMata - Verify your email address",
+			fmt.Sprintf("Your HealMata verification code is: %s\n\nThis code expires in %d minutes.", code, expiryMinutes)
+	}
+	return "HealMata - Password recovery code",
+		fmt.Sprintf("Your HealMata password recovery code is: %s\n\nThis code expires in %d minutes.", code, expiryMinutes)
+}
+
+// AuthenticateBySocial performs server-side identity verification for Google (HM-SCR-02-BE-03):
 // 1. Resolves provider strategy from Registry - rejects unknown providers with ErrUnsupportedProvider.
 // 2. Verifies token via provider strategy (issuer, audience, expiry, signature, email_verified).
 // 3. Resolves user by provider subject ID (sub/id) - not email alone.
@@ -212,11 +506,13 @@ func (s *authService) AuthenticateBySocial(ctx context.Context, req dto.SocialSi
 		fullName = &name
 	}
 
+	now := time.Now().UTC()
 	newUser := &model.User{
 		FullName:            fullName,
 		Email:               &normalizedEmail,
 		Status:              model.UserStatusActive,
 		FirstSetupCompleted: false, // triggers s03 onboarding flow in client
+		EmailVerifiedAt:     &now,  // Google OIDC asserts verified email
 	}
 
 	newSocial := &model.SocialAccount{

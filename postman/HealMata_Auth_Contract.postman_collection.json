@@ -1,8 +1,8 @@
 {
 	"info": {
 		"_postman_id": "b78b5432-8e11-4f16-89d1-c1e1346790ab",
-		"name": "HealMata - Auth API Contract (HM-SCR-02-BE-01)",
-		"description": "Postman collection to test and verify the Auth API Contract for HealMata Login Screen (HM-SCR-02-BE-01).",
+		"name": "HealMata - Auth & Onboarding Flow 01 Contract",
+		"description": "Complete Postman test suite for HealMata Flow 01 (Auth & Onboarding): Health, Email Registration (s23), OTP Email Verification (s24), Email Sign-In (s02), Google Sign-In (s02), Account Recovery 2-step OTP (s25), Restore Session Rotation (sta01), Link Google Provider (s26), Patient Profiles & Onboarding (s03/s05), and Logout/Session Revocation (s19).",
 		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
 	},
 	"variable": [
@@ -18,7 +18,32 @@
 		},
 		{
 			"key": "authToken",
-			"value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock_access_token",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "refreshToken",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "profileId",
+			"value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+			"type": "string"
+		},
+		{
+			"key": "registeredEmail",
+			"value": "patient.new@example.com",
+			"type": "string"
+		},
+		{
+			"key": "otpCode",
+			"value": "000000",
+			"type": "string"
+		},
+		{
+			"key": "googleIdToken",
+			"value": "PASTE_REAL_GOOGLE_ID_TOKEN_HERE",
 			"type": "string"
 		}
 	],
@@ -27,16 +52,16 @@
 			"name": "01. Health Check",
 			"item": [
 				{
-					"name": "GET Auth Health (Unversioned)",
+					"name": "GET Root Health",
 					"request": {
 						"method": "GET",
 						"header": [
 							{ "key": "X-Correlation-ID", "value": "11111111-2222-3333-4444-555555555555", "type": "text" }
 						],
 						"url": {
-							"raw": "{{baseUrl}}/auth/health",
+							"raw": "{{baseUrl}}/",
 							"host": ["{{baseUrl}}"],
-							"path": ["auth", "health"]
+							"path": [""]
 						}
 					},
 					"event": [
@@ -45,7 +70,12 @@
 							"script": {
 								"exec": [
 									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
-									"pm.test('Success is true', function () { var jsonData = pm.response.json(); pm.expect(jsonData.success).to.eql(true); });",
+									"pm.test('Success envelope with AUTH_HEALTH_OK', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.data.status).to.eql('ok');",
+									"  pm.expect(jsonData.message).to.eql('AUTH_HEALTH_OK');",
+									"});",
 									"pm.test('Correlation ID header is present', function () { pm.response.to.have.header('X-Correlation-ID'); });"
 								],
 								"type": "text/javascript"
@@ -69,6 +99,34 @@
 							"listen": "test",
 							"script": {
 								"exec": [
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Health status ok', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.data.status).to.eql('ok');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "HEAD Auth Health (Keep-Alive Probe)",
+					"request": {
+						"method": "HEAD",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/health",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "health"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
 									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });"
 								],
 								"type": "text/javascript"
@@ -79,10 +137,271 @@
 			]
 		},
 		{
-			"name": "02. Email Sign-In",
+			"name": "02. Registration & Email Verification (s23, s24)",
 			"item": [
 				{
-					"name": "Email Sign-In (Happy Path - 200 OK)",
+					"name": "Register Email (Happy Path - 201 Created)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"var email = 'patient.' + Date.now() + '@example.com';",
+									"pm.collectionVariables.set('registeredEmail', email);",
+									"pm.collectionVariables.set('idempKey', pm.variables.replaceIn('{{$guid}}'));"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 201 Created', function () { pm.response.to.have.status(201); });",
+									"pm.test('Registration requires OTP verification', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('REGISTRATION_VERIFICATION_REQUIRED');",
+									"  pm.expect(jsonData.data.verification_required).to.eql(true);",
+									"  pm.expect(jsonData.data.email).to.eql(pm.collectionVariables.get('registeredEmail'));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Idempotency-Key", "value": "{{idempKey}}", "type": "text" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{registeredEmail}}\",\n  \"password\": \"StrongPassword1!\",\n  \"full_name\": \"Nguyen Van A\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/registrations",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "registrations"]
+						}
+					}
+				},
+				{
+					"name": "Register Email (Weak Password - 400 WEAK_PASSWORD)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"weakpass.test@example.com\",\n  \"password\": \"abc123\",\n  \"full_name\": \"Weak User\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/registrations",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "registrations"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+									"pm.test('Error code is WEAK_PASSWORD', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('WEAK_PASSWORD');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Register Email (Invalid Email Format - 400 AUTH_VALIDATION_ERROR)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"Alice <alice@example.com>\",\n  \"password\": \"StrongPassword1!\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/registrations",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "registrations"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+									"pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Register Email (Duplicate Email - 409 REGISTRATION_CONFLICT)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"test@example.com\",\n  \"password\": \"StrongPassword1!\",\n  \"full_name\": \"Existing User\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/registrations",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "registrations"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 409 Conflict', function () { pm.response.to.have.status(409); });",
+									"pm.test('Error code is REGISTRATION_CONFLICT', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('REGISTRATION_CONFLICT');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Request / Resend Email Verification OTP (200 OK)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{registeredEmail}}\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/email-verifications",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "email-verifications"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Email verification OTP response matches contract', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('EMAIL_VERIFICATION_SENT');",
+									"  pm.expect(jsonData.data.delivery_channel).to.eql('email');",
+									"  pm.expect(jsonData.data.resend_available_in_seconds).to.eql(60);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Confirm Email Verification (Invalid OTP - 400 OTP_INVALID_OR_EXPIRED)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{registeredEmail}}\",\n  \"code\": \"000000\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/email-verifications/confirm",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "email-verifications", "confirm"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+									"pm.test('Error code is OTP_INVALID_OR_EXPIRED', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('OTP_INVALID_OR_EXPIRED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Confirm Email Verification (Happy Path - Set {{otpCode}} from Email)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{registeredEmail}}\",\n  \"code\": \"{{otpCode}}\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/email-verifications/confirm",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "email-verifications", "confirm"]
+						},
+						"description": "Set collection variable {{otpCode}} to the 6-digit OTP received via email before running this request."
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Email marked verified', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('EMAIL_VERIFIED');",
+									"  pm.expect(jsonData.data.verified).to.eql(true);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				}
+			]
+		},
+		{
+			"name": "03. Email Sign-In (s02)",
+			"item": [
+				{
+					"name": "Email Sign-In (Happy Path - 200 OK & Save Tokens)",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -91,7 +410,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"CorrectPassword123!\",\n  \"device_id\": \"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\",\n  \"platform\": \"ios\"\n}"
+							"raw": "{\n  \"email\": \"test@example.com\",\n  \"password\": \"CorrectPassword123!\",\n  \"device_id\": \"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\",\n  \"platform\": \"ios\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
@@ -108,9 +427,13 @@
 									"pm.test('Session and User payload exist', function () {",
 									"  var jsonData = pm.response.json();",
 									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('SIGN_IN_SUCCESS');",
 									"  pm.expect(jsonData.data.session.access_token).to.be.a('string');",
+									"  pm.expect(jsonData.data.session.refresh_token).to.be.a('string');",
 									"  pm.expect(jsonData.data.user.account_status).to.eql('active');",
 									"  pm.expect(jsonData.data.user).to.have.property('first_setup_completed');",
+									"  pm.collectionVariables.set('authToken', jsonData.data.session.access_token);",
+									"  pm.collectionVariables.set('refreshToken', jsonData.data.session.refresh_token);",
 									"});"
 								],
 								"type": "text/javascript"
@@ -127,7 +450,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"wrong_password\"\n}"
+							"raw": "{\n  \"email\": \"test@example.com\",\n  \"password\": \"wrong_password\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
@@ -153,6 +476,41 @@
 					]
 				},
 				{
+					"name": "Email Sign-In (Unverified Account - 403 EMAIL_VERIFICATION_REQUIRED)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{registeredEmail}}\",\n  \"password\": \"StrongPassword1!\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "sign-in", "email"]
+						},
+						"description": "Run immediately after Register Email (before Confirm Email Verification) to verify AUTH-03 Option B gate."
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 403 Forbidden', function () { pm.response.to.have.status(403); });",
+									"pm.test('Error code is EMAIL_VERIFICATION_REQUIRED', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('EMAIL_VERIFICATION_REQUIRED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
 					"name": "Email Sign-In (Disabled Account - 403 ACCOUNT_DISABLED)",
 					"request": {
 						"method": "POST",
@@ -161,7 +519,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"email\": \"disabled@example.com\",\n  \"password\": \"disabled_account\"\n}"
+							"raw": "{\n  \"email\": \"disabled@example.com\",\n  \"password\": \"CorrectPassword123!\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
@@ -188,7 +546,7 @@
 			]
 		},
 		{
-			"name": "03. Social Sign-In",
+			"name": "04. Social Sign-In (Google Only - s02)",
 			"item": [
 				{
 					"name": "Social Sign-In Google (Happy Path - 200 OK)",
@@ -199,52 +557,27 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"valid_google_id_token\",\n  \"platform\": \"android\"\n}"
+							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"{{googleIdToken}}\",\n  \"platform\": \"android\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
 							"host": ["{{baseUrl}}{{apiPrefix}}"],
 							"path": ["auth", "sign-in", "social"]
-						}
+						},
+						"description": "Requires a live Google ID token stored in {{googleIdToken}} matching backend GOOGLE_CLIENT_ID."
 					},
 					"event": [
 						{
 							"listen": "test",
 							"script": {
 								"exec": [
-									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });"
-								],
-								"type": "text/javascript"
-							}
-						}
-					]
-				},
-				{
-					"name": "Social Sign-In (Conflict - 409 ACCOUNT_LINK_REQUIRED)",
-					"request": {
-						"method": "POST",
-						"header": [
-							{ "key": "Content-Type", "value": "application/json" }
-						],
-						"body": {
-							"mode": "raw",
-							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"conflict\"\n}"
-						},
-						"url": {
-							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
-							"host": ["{{baseUrl}}{{apiPrefix}}"],
-							"path": ["auth", "sign-in", "social"]
-						}
-					},
-					"event": [
-						{
-							"listen": "test",
-							"script": {
-								"exec": [
-									"pm.test('Status is 409 Conflict', function () { pm.response.to.have.status(409); });",
-									"pm.test('Error code is ACCOUNT_LINK_REQUIRED', function () {",
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Stores session tokens on success', function () {",
 									"  var jsonData = pm.response.json();",
-									"  pm.expect(jsonData.error.code).to.eql('ACCOUNT_LINK_REQUIRED');",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('SOCIAL_SIGN_IN_SUCCESS');",
+									"  pm.collectionVariables.set('authToken', jsonData.data.session.access_token);",
+									"  pm.collectionVariables.set('refreshToken', jsonData.data.session.refresh_token);",
 									"});"
 								],
 								"type": "text/javascript"
@@ -253,7 +586,7 @@
 					]
 				},
 				{
-					"name": "Social Sign-In (422 EMAIL_MISSING)",
+					"name": "Social Sign-In (Unsupported Provider Facebook - 400 AUTH_VALIDATION_ERROR)",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -261,7 +594,42 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"provider\": \"facebook\",\n  \"identity_token\": \"missing_email\"\n}"
+							"raw": "{\n  \"provider\": \"facebook\",\n  \"identity_token\": \"dummy_token\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "sign-in", "social"]
+						},
+						"description": "Verifies Facebook was removed; only provider=google is accepted."
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+									"pm.test('Error code is AUTH_VALIDATION_ERROR', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('AUTH_VALIDATION_ERROR');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Social Sign-In (Invalid Token - 401 INVALID_PROVIDER_TOKEN)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"forged.google.token\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/social",
@@ -274,10 +642,11 @@
 							"listen": "test",
 							"script": {
 								"exec": [
-									"pm.test('Status is 422 Unprocessable', function () { pm.response.to.have.status(422); });",
-									"pm.test('Error code is EMAIL_MISSING', function () {",
+									"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+									"pm.test('Error code is INVALID_PROVIDER_TOKEN', function () {",
 									"  var jsonData = pm.response.json();",
-									"  pm.expect(jsonData.error.code).to.eql('EMAIL_MISSING');",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('INVALID_PROVIDER_TOKEN');",
 									"});"
 								],
 								"type": "text/javascript"
@@ -288,10 +657,10 @@
 			]
 		},
 		{
-			"name": "04. Account Recovery",
+			"name": "05. Account Recovery (s25 - 2 Steps)",
 			"item": [
 				{
-					"name": "Account Recovery (Happy Path - 200 Generic Response)",
+					"name": "Step 1: Request Recovery OTP (200 OK - Generic Response)",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -300,7 +669,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"email\": \"user@example.com\"\n}"
+							"raw": "{\n  \"email\": \"test@example.com\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/recovery",
@@ -314,9 +683,12 @@
 							"script": {
 								"exec": [
 									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
-									"pm.test('Anti-enumeration payload', function () {",
+									"pm.test('Anti-enumeration payload matches contract', function () {",
 									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('RECOVERY_INSTRUCTIONS_SENT');",
 									"  pm.expect(jsonData.data.delivery_channel).to.eql('email');",
+									"  pm.expect(jsonData.data.resend_available_in_seconds).to.eql(60);",
 									"});"
 								],
 								"type": "text/javascript"
@@ -325,7 +697,7 @@
 					]
 				},
 				{
-					"name": "Account Recovery (429 RATE_LIMITED)",
+					"name": "Step 2: Confirm Recovery (Weak Password - 400 WEAK_PASSWORD)",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -333,12 +705,12 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"email\": \"ratelimit@example.com\"\n}"
+							"raw": "{\n  \"email\": \"test@example.com\",\n  \"code\": \"123456\",\n  \"new_password\": \"weak\"\n}"
 						},
 						"url": {
-							"raw": "{{baseUrl}}{{apiPrefix}}/auth/recovery",
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/recoveries/confirm",
 							"host": ["{{baseUrl}}{{apiPrefix}}"],
-							"path": ["auth", "recovery"]
+							"path": ["auth", "recoveries", "confirm"]
 						}
 					},
 					"event": [
@@ -346,10 +718,81 @@
 							"listen": "test",
 							"script": {
 								"exec": [
-									"pm.test('Status is 429 Too Many Requests', function () { pm.response.to.have.status(429); });",
-									"pm.test('Error code is RATE_LIMITED', function () {",
+									"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+									"pm.test('Error code is WEAK_PASSWORD', function () {",
 									"  var jsonData = pm.response.json();",
-									"  pm.expect(jsonData.error.code).to.eql('RATE_LIMITED');",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('WEAK_PASSWORD');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Step 2: Confirm Recovery (Invalid OTP - 400 OTP_INVALID_OR_EXPIRED)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"test@example.com\",\n  \"code\": \"000000\",\n  \"new_password\": \"NewStrongPassword1!\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/recoveries/confirm",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "recoveries", "confirm"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 400 Bad Request', function () { pm.response.to.have.status(400); });",
+									"pm.test('Error code is OTP_INVALID_OR_EXPIRED', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('OTP_INVALID_OR_EXPIRED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Step 2: Confirm Recovery (Happy Path - Set {{otpCode}} from Email)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"email\": \"{{registeredEmail}}\",\n  \"code\": \"{{otpCode}}\",\n  \"new_password\": \"NewStrongPassword1!\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/recoveries/confirm",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "recoveries", "confirm"]
+						},
+						"description": "Resets password and revokes all active sessions for {{registeredEmail}}. Set {{otpCode}} from recovery email."
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Password reset & sessions revoked', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('PASSWORD_RESET_SUCCESS');",
+									"  pm.expect(jsonData.data.sessions_revoked).to.eql(true);",
 									"});"
 								],
 								"type": "text/javascript"
@@ -360,10 +803,72 @@
 			]
 		},
 		{
-			"name": "05. Restore Session",
+			"name": "06. Session Check & Restore (sta01)",
 			"item": [
 				{
-					"name": "Restore Session (Happy Path - 200 OK)",
+					"name": "GET Current Session (Happy Path - 200 OK)",
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{authToken}}" }
+						],
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/session",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "session"]
+						},
+						"description": "Reads current session state and onboarding/verification gate (sta01) without rotating the refresh token."
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Session state and next_step returned', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('SESSION_VALID');",
+									"  pm.expect(jsonData.data.authenticated).to.eql(true);",
+									"  pm.expect(['VERIFY_EMAIL', 'COMPLETE_PROFILE', 'READY']).to.include(jsonData.data.next_step);",
+									"  pm.expect(jsonData.data.user).to.have.property('first_setup_completed');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "GET Current Session (401 AUTH_UNAUTHORIZED - Missing Token)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/auth/session",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["auth", "session"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+									"pm.test('Error code is AUTH_UNAUTHORIZED', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('AUTH_UNAUTHORIZED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "Restore Session (Happy Path - 200 OK & Rotate Tokens)",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -371,7 +876,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"refresh_token\": \"valid_refresh_token\",\n  \"device_id\": \"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\"\n}"
+							"raw": "{\n  \"refresh_token\": \"{{refreshToken}}\",\n  \"device_id\": \"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/session/restore",
@@ -385,9 +890,14 @@
 							"script": {
 								"exec": [
 									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
-									"pm.test('Rotated tokens returned', function () {",
+									"pm.test('Rotated tokens returned & saved', function () {",
 									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('SESSION_RESTORED');",
 									"  pm.expect(jsonData.data.session.access_token).to.be.a('string');",
+									"  pm.expect(jsonData.data.session.refresh_token).to.be.a('string');",
+									"  pm.collectionVariables.set('authToken', jsonData.data.session.access_token);",
+									"  pm.collectionVariables.set('refreshToken', jsonData.data.session.refresh_token);",
 									"});"
 								],
 								"type": "text/javascript"
@@ -404,7 +914,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"refresh_token\": \"expired\"\n}"
+							"raw": "{\n  \"refresh_token\": \"invalid_or_expired_refresh_token\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/session/restore",
@@ -431,10 +941,10 @@
 			]
 		},
 		{
-			"name": "06. Link Provider",
+			"name": "07. Link Provider (Google Only - s26)",
 			"item": [
 				{
-					"name": "Link Provider (Happy Path - 200 OK)",
+					"name": "Link Google Provider (Happy Path - 200 OK)",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -443,7 +953,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"valid_google_token\"\n}"
+							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"{{googleIdToken}}\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/providers/link",
@@ -459,6 +969,8 @@
 									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
 									"pm.test('Provider linked data', function () {",
 									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('PROVIDER_LINKED_SUCCESS');",
 									"  pm.expect(jsonData.data.provider).to.eql('google');",
 									"});"
 								],
@@ -468,16 +980,15 @@
 					]
 				},
 				{
-					"name": "Link Provider (409 PROVIDER_ALREADY_LINKED)",
+					"name": "Link Provider (401 AUTH_UNAUTHORIZED - Missing Token)",
 					"request": {
 						"method": "POST",
 						"header": [
-							{ "key": "Content-Type", "value": "application/json" },
-							{ "key": "Authorization", "value": "Bearer {{authToken}}" }
+							{ "key": "Content-Type", "value": "application/json" }
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"already_linked\"\n}"
+							"raw": "{\n  \"provider\": \"google\",\n  \"identity_token\": \"dummy_token\"\n}"
 						},
 						"url": {
 							"raw": "{{baseUrl}}{{apiPrefix}}/auth/providers/link",
@@ -490,10 +1001,10 @@
 							"listen": "test",
 							"script": {
 								"exec": [
-									"pm.test('Status is 409 Conflict', function () { pm.response.to.have.status(409); });",
-									"pm.test('Error code is PROVIDER_ALREADY_LINKED', function () {",
+									"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+									"pm.test('Error code is AUTH_UNAUTHORIZED', function () {",
 									"  var jsonData = pm.response.json();",
-									"  pm.expect(jsonData.error.code).to.eql('PROVIDER_ALREADY_LINKED');",
+									"  pm.expect(jsonData.error.code).to.eql('AUTH_UNAUTHORIZED');",
 									"});"
 								],
 								"type": "text/javascript"
@@ -504,7 +1015,147 @@
 			]
 		},
 		{
-			"name": "07. Logout & Session Revocation",
+			"name": "08. Profiles & Onboarding (s03, s05)",
+			"item": [
+				{
+					"name": "GET Profiles (Happy Path - 200 OK)",
+					"request": {
+						"method": "GET",
+						"header": [
+							{ "key": "Authorization", "value": "Bearer {{authToken}}" }
+						],
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/profiles",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["profiles"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+									"pm.test('Profiles array returned', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('PROFILES_FOUND');",
+									"  pm.expect(jsonData.data.items).to.be.an('array');",
+									"  if (jsonData.data.items.length > 0) {",
+									"    pm.collectionVariables.set('profileId', jsonData.data.items[0].profile_id);",
+									"  }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "GET Profiles (401 Unauthorized - Missing Token)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/profiles",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["profiles"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
+									"pm.test('Error code is AUTH_UNAUTHORIZED', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('AUTH_UNAUTHORIZED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "POST Create Profile / Onboarding (Happy Path - 201 Created)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Authorization", "value": "Bearer {{authToken}}" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"display_name\": \"Nguyen Van A\",\n  \"timezone\": \"Asia/Ho_Chi_Minh\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/profiles",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["profiles"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 201 Created', function () { pm.response.to.have.status(201); });",
+									"pm.test('Profile created and onboarding completed', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('PROFILE_CREATED');",
+									"  pm.expect(jsonData.data.profile_id).to.be.a('string');",
+									"  pm.expect(jsonData.data.timezone).to.eql('Asia/Ho_Chi_Minh');",
+									"  pm.collectionVariables.set('profileId', jsonData.data.profile_id);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "POST Create Profile (Invalid Timezone - 422 VALIDATION_FAILED)",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" },
+							{ "key": "Authorization", "value": "Bearer {{authToken}}" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"display_name\": \"Nguyen Van A\",\n  \"timezone\": \"Mars/Olympus_Mons\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}{{apiPrefix}}/profiles",
+							"host": ["{{baseUrl}}{{apiPrefix}}"],
+							"path": ["profiles"]
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Status is 422 Unprocessable Entity', function () { pm.response.to.have.status(422); });",
+									"pm.test('Error code is VALIDATION_FAILED', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(false);",
+									"  pm.expect(jsonData.error.code).to.eql('VALIDATION_FAILED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				}
+			]
+		},
+		{
+			"name": "09. Logout & Session Revocation (s19)",
 			"item": [
 				{
 					"name": "DELETE Session (200 OK - Single Device Logout)",
@@ -530,8 +1181,14 @@
 							"script": {
 								"exec": [
 									"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
-									"pm.test('Success is true', function () { var jsonData = pm.response.json(); pm.expect(jsonData.success).to.eql(true); });",
-									"pm.test('Message is LOGOUT_SUCCESS', function () { var jsonData = pm.response.json(); pm.expect(jsonData.message).to.eql('LOGOUT_SUCCESS'); });"
+									"pm.test('Logout succeeded and cleared tokens', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.success).to.eql(true);",
+									"  pm.expect(jsonData.message).to.eql('LOGOUT_SUCCESS');",
+									"  pm.expect(jsonData.data.logged_out_at).to.be.a('string');",
+									"  pm.collectionVariables.set('authToken', '');",
+									"  pm.collectionVariables.set('refreshToken', '');",
+									"});"
 								],
 								"type": "text/javascript"
 							}
@@ -561,7 +1218,10 @@
 							"script": {
 								"exec": [
 									"pm.test('Status is 401 Unauthorized', function () { pm.response.to.have.status(401); });",
-									"pm.test('Error code is AUTH_UNAUTHORIZED', function () { var jsonData = pm.response.json(); pm.expect(jsonData.error.code).to.eql('AUTH_UNAUTHORIZED'); });"
+									"pm.test('Error code is AUTH_UNAUTHORIZED', function () {",
+									"  var jsonData = pm.response.json();",
+									"  pm.expect(jsonData.error.code).to.eql('AUTH_UNAUTHORIZED');",
+									"});"
 								],
 								"type": "text/javascript"
 							}

@@ -19,6 +19,11 @@ var (
 	ErrUnauthorized         = errors.New("unauthorized")
 	ErrProviderAlreadyLinked = errors.New("provider already linked")
 	ErrEmailConflict         = errors.New("email conflict")
+	ErrEmailAlreadyExists    = errors.New("email already exists")
+	ErrEmailNotVerified      = errors.New("email not verified")
+	ErrWeakPassword          = errors.New("weak password")
+	ErrValidationFailed      = errors.New("validation failed")
+	ErrInvalidOrExpiredOTP   = errors.New("invalid or expired otp")
 )
 
 const (
@@ -30,9 +35,13 @@ const (
 	MsgInvalidProviderToken = "Invalid provider token."
 	MsgEmailMissing         = "Provider account did not return a verified email address."
 	MsgAccountLinkRequired  = "This email is already used for a HealMata account. Log in to that account to continue linking."
-	MsgUnsupportedProvider  = "Provider must be google or facebook."
+	MsgUnsupportedProvider  = "Provider must be google."
 	MsgProviderAlreadyLinked = "This social account is already linked to another HealMata user."
 	MsgEmailConflict         = "The social provider email does not match the authenticated account email."
+	MsgEmailAlreadyExists    = "Unable to create account with this email. Please sign in or use account recovery."
+	MsgEmailNotVerified      = "Please verify your email address before logging in."
+	MsgWeakPassword          = "Password must be 8-72 characters and include uppercase, lowercase, number, and special character."
+	MsgInvalidOrExpiredOTP   = "Verification code is invalid, expired, or has exceeded maximum attempts."
 )
 
 // ErrorCode represents standardized domain error codes for the authentication module.
@@ -54,10 +63,14 @@ const (
 	EMAIL_MISSING           ErrorCode = "EMAIL_MISSING"
 	ACCOUNT_LINK_REQUIRED   ErrorCode = "ACCOUNT_LINK_REQUIRED"
 	PROVIDER_ALREADY_LINKED ErrorCode = "PROVIDER_ALREADY_LINKED"
-	EMAIL_CONFLICT          ErrorCode = "EMAIL_CONFLICT"
-	SESSION_EXPIRED         ErrorCode = "SESSION_EXPIRED"
-	SESSION_REVOKED         ErrorCode = "SESSION_REVOKED"
-	NETWORK_UNAVAILABLE     ErrorCode = "NETWORK_UNAVAILABLE"
+	EMAIL_CONFLICT              ErrorCode = "EMAIL_CONFLICT"
+	SESSION_EXPIRED             ErrorCode = "SESSION_EXPIRED"
+	SESSION_REVOKED             ErrorCode = "SESSION_REVOKED"
+	NETWORK_UNAVAILABLE         ErrorCode = "NETWORK_UNAVAILABLE"
+	REGISTRATION_CONFLICT       ErrorCode = "REGISTRATION_CONFLICT"
+	EMAIL_VERIFICATION_REQUIRED ErrorCode = "EMAIL_VERIFICATION_REQUIRED"
+	WEAK_PASSWORD               ErrorCode = "WEAK_PASSWORD"
+	OTP_INVALID_OR_EXPIRED      ErrorCode = "OTP_INVALID_OR_EXPIRED"
 )
 
 var errorHTTPStatusMap = map[ErrorCode]int{
@@ -67,17 +80,21 @@ var errorHTTPStatusMap = map[ErrorCode]int{
 	AUTH_FORBIDDEN:        http.StatusForbidden,
 	AUTH_VALIDATION_ERROR: http.StatusBadRequest,
 
-	INVALID_CREDENTIALS:     http.StatusUnauthorized,
-	ACCOUNT_DISABLED:        http.StatusForbidden,
-	RATE_LIMITED:            http.StatusTooManyRequests,
-	INVALID_PROVIDER_TOKEN:  http.StatusUnauthorized,
-	EMAIL_MISSING:           http.StatusUnprocessableEntity,
-	ACCOUNT_LINK_REQUIRED:   http.StatusConflict,
-	PROVIDER_ALREADY_LINKED: http.StatusConflict,
-	EMAIL_CONFLICT:          http.StatusConflict,
-	SESSION_EXPIRED:         http.StatusUnauthorized,
-	SESSION_REVOKED:         http.StatusUnauthorized,
-	NETWORK_UNAVAILABLE:     http.StatusServiceUnavailable,
+	INVALID_CREDENTIALS:         http.StatusUnauthorized,
+	ACCOUNT_DISABLED:            http.StatusForbidden,
+	RATE_LIMITED:                http.StatusTooManyRequests,
+	INVALID_PROVIDER_TOKEN:      http.StatusUnauthorized,
+	EMAIL_MISSING:               http.StatusUnprocessableEntity,
+	ACCOUNT_LINK_REQUIRED:       http.StatusConflict,
+	PROVIDER_ALREADY_LINKED:     http.StatusConflict,
+	EMAIL_CONFLICT:              http.StatusConflict,
+	SESSION_EXPIRED:             http.StatusUnauthorized,
+	SESSION_REVOKED:             http.StatusUnauthorized,
+	NETWORK_UNAVAILABLE:         http.StatusServiceUnavailable,
+	REGISTRATION_CONFLICT:       http.StatusConflict,
+	EMAIL_VERIFICATION_REQUIRED: http.StatusForbidden,
+	WEAK_PASSWORD:               http.StatusBadRequest,
+	OTP_INVALID_OR_EXPIRED:      http.StatusBadRequest,
 }
 
 // HTTPStatus maps an ErrorCode to its standard HTTP status code.
@@ -105,23 +122,32 @@ var errCodeMap = []struct {
 	{ErrUnauthorized, AUTH_UNAUTHORIZED},
 	{ErrProviderAlreadyLinked, PROVIDER_ALREADY_LINKED},
 	{ErrEmailConflict, EMAIL_CONFLICT},
+	{ErrEmailAlreadyExists, REGISTRATION_CONFLICT},
+	{ErrEmailNotVerified, EMAIL_VERIFICATION_REQUIRED},
+	{ErrWeakPassword, WEAK_PASSWORD},
+	{ErrValidationFailed, AUTH_VALIDATION_ERROR},
+	{ErrInvalidOrExpiredOTP, OTP_INVALID_OR_EXPIRED},
 }
 
 // errMsgMap maps an ErrorCode to its user-facing message.
 var errMsgMap = map[ErrorCode]string{
-	INVALID_CREDENTIALS:     MsgInvalidCredentials,
-	ACCOUNT_DISABLED:        MsgAccountDisabled,
-	INVALID_PROVIDER_TOKEN:  MsgInvalidProviderToken,
-	EMAIL_MISSING:           MsgEmailMissing,
-	ACCOUNT_LINK_REQUIRED:   MsgAccountLinkRequired,
-	AUTH_VALIDATION_ERROR:   MsgValidationError,
-	AUTH_INTERNAL_ERROR:     MsgInternalError,
-	SESSION_EXPIRED:         "Session has expired. Please sign in again.",
-	SESSION_REVOKED:         "Session has been revoked. Please sign in again.",
-	RATE_LIMITED:            "Too many requests. Please wait before trying again.",
-	AUTH_UNAUTHORIZED:       "Authentication required. Please sign in.",
-	PROVIDER_ALREADY_LINKED: MsgProviderAlreadyLinked,
-	EMAIL_CONFLICT:          MsgEmailConflict,
+	INVALID_CREDENTIALS:         MsgInvalidCredentials,
+	ACCOUNT_DISABLED:            MsgAccountDisabled,
+	INVALID_PROVIDER_TOKEN:      MsgInvalidProviderToken,
+	EMAIL_MISSING:               MsgEmailMissing,
+	ACCOUNT_LINK_REQUIRED:       MsgAccountLinkRequired,
+	AUTH_VALIDATION_ERROR:       MsgValidationError,
+	AUTH_INTERNAL_ERROR:         MsgInternalError,
+	SESSION_EXPIRED:             "Session has expired. Please sign in again.",
+	SESSION_REVOKED:             "Session has been revoked. Please sign in again.",
+	RATE_LIMITED:                "Too many requests. Please wait before trying again.",
+	AUTH_UNAUTHORIZED:           "Authentication required. Please sign in.",
+	PROVIDER_ALREADY_LINKED:     MsgProviderAlreadyLinked,
+	EMAIL_CONFLICT:              MsgEmailConflict,
+	REGISTRATION_CONFLICT:       MsgEmailAlreadyExists,
+	EMAIL_VERIFICATION_REQUIRED: MsgEmailNotVerified,
+	WEAK_PASSWORD:               MsgWeakPassword,
+	OTP_INVALID_OR_EXPIRED:      MsgInvalidOrExpiredOTP,
 }
 
 // CodeFor resolves a domain error to its canonical ErrorCode.

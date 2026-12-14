@@ -5,13 +5,20 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"healthmata/internal/auth/model"
 )
 
+const pgUniqueViolationCode = "23505"
+
 var (
 	ErrUserNotFound          = errors.New("user not found")
+	ErrEmailAlreadyExists    = errors.New("email already exists")
 	ErrSocialAccountNotFound = errors.New("social account not found")
 	ErrRefreshTokenNotFound  = errors.New("refresh token not found")
+	ErrOTPNotFound           = errors.New("otp request not found")
+	ErrOTPAlreadyConsumed    = errors.New("otp request already consumed")
 	ErrNilDB                 = errors.New("database connection is not initialized")
 )
 
@@ -30,6 +37,12 @@ type AuthRepository interface {
 	RotateSession(ctx context.Context, oldTokenID string, newSession *model.UserSession, newToken *model.RefreshToken) error
 	RevokeSession(ctx context.Context, tokenID string) error
 	RevokeAllUserTokens(ctx context.Context, userID string) error
+	CreateOTPRequest(ctx context.Context, otpReq *model.OTPRequest) error
+	FindLatestOTPRequest(ctx context.Context, identifier, purpose string) (*model.OTPRequest, error)
+	DeleteOTPRequest(ctx context.Context, otpID string) error
+	IncrementOTPAttempts(ctx context.Context, otpID string) (int, error)
+	VerifyEmailAndConsumeOTP(ctx context.Context, userID, otpID string) error
+	ResetPasswordAndConsumeOTP(ctx context.Context, userID, otpID, newPasswordHash string) error
 }
 
 type authRepository struct {
@@ -50,20 +63,12 @@ func (r *authRepository) Ping(ctx context.Context) error {
 	return r.db.PingContext(ctx)
 }
 
-func (r *authRepository) FindByEmail(ctx context.Context, normalizedEmail string) (*model.User, error) {
-	if r.db == nil {
-		return nil, ErrNilDB
-	}
+const userSelectColumns = `id, full_name, email, phone, password_hash, status, first_setup_completed, email_verified_at, created_at, updated_at`
 
-	query := `
-		SELECT id, full_name, email, phone, password_hash, status, first_setup_completed, created_at, updated_at
-		FROM users
-		WHERE email = $1
-		LIMIT 1
-	`
+func scanUserRow(row *sql.Row) (*model.User, error) {
 	var u model.User
 	var statusStr string
-	err := r.db.QueryRowContext(ctx, query, normalizedEmail).Scan(
+	err := row.Scan(
 		&u.ID,
 		&u.FullName,
 		&u.Email,
@@ -71,6 +76,7 @@ func (r *authRepository) FindByEmail(ctx context.Context, normalizedEmail string
 		&u.PasswordHash,
 		&statusStr,
 		&u.FirstSetupCompleted,
+		&u.EmailVerifiedAt,
 		&u.CreatedAt,
 		&u.UpdatedAt,
 	)
@@ -84,38 +90,20 @@ func (r *authRepository) FindByEmail(ctx context.Context, normalizedEmail string
 	return &u, nil
 }
 
+func (r *authRepository) FindByEmail(ctx context.Context, normalizedEmail string) (*model.User, error) {
+	if r.db == nil {
+		return nil, ErrNilDB
+	}
+	query := `SELECT ` + userSelectColumns + ` FROM users WHERE email = $1 LIMIT 1`
+	return scanUserRow(r.db.QueryRowContext(ctx, query, normalizedEmail))
+}
+
 func (r *authRepository) FindUserByID(ctx context.Context, userID string) (*model.User, error) {
 	if r.db == nil {
 		return nil, ErrNilDB
 	}
-
-	query := `
-		SELECT id, full_name, email, phone, password_hash, status, first_setup_completed, created_at, updated_at
-		FROM users
-		WHERE id = $1::uuid
-		LIMIT 1
-	`
-	var u model.User
-	var statusStr string
-	err := r.db.QueryRowContext(ctx, query, userID).Scan(
-		&u.ID,
-		&u.FullName,
-		&u.Email,
-		&u.Phone,
-		&u.PasswordHash,
-		&statusStr,
-		&u.FirstSetupCompleted,
-		&u.CreatedAt,
-		&u.UpdatedAt,
-	)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrUserNotFound
-		}
-		return nil, err
-	}
-	u.Status = model.UserStatus(statusStr)
-	return &u, nil
+	query := `SELECT ` + userSelectColumns + ` FROM users WHERE id = $1::uuid LIMIT 1`
+	return scanUserRow(r.db.QueryRowContext(ctx, query, userID))
 }
 
 func (r *authRepository) ExistsByEmail(ctx context.Context, normalizedEmail string) (bool, error) {
@@ -137,8 +125,8 @@ func (r *authRepository) CreateUser(ctx context.Context, user *model.User) error
 	}
 
 	query := `
-		INSERT INTO users (id, full_name, email, phone, password_hash, status, first_setup_completed, created_at, updated_at)
-		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, NOW(), NOW())
+		INSERT INTO users (id, full_name, email, phone, password_hash, status, first_setup_completed, email_verified_at, created_at, updated_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
 		RETURNING id, created_at, updated_at
 	`
 	status := string(user.Status)
@@ -146,7 +134,7 @@ func (r *authRepository) CreateUser(ctx context.Context, user *model.User) error
 		status = string(model.UserStatusActive)
 	}
 
-	return r.db.QueryRowContext(
+	err := r.db.QueryRowContext(
 		ctx, query,
 		user.ID,
 		user.FullName,
@@ -155,7 +143,16 @@ func (r *authRepository) CreateUser(ctx context.Context, user *model.User) error
 		user.PasswordHash,
 		status,
 		user.FirstSetupCompleted,
+		user.EmailVerifiedAt,
 	).Scan(&user.ID, &user.CreatedAt, &user.UpdatedAt)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolationCode {
+			return ErrEmailAlreadyExists
+		}
+		return err
+	}
+	return nil
 }
 
 func (r *authRepository) FindSocialAccount(ctx context.Context, provider, providerUserID string) (*model.SocialAccount, error) {
@@ -222,8 +219,8 @@ func (r *authRepository) CreateUserWithSocialAccount(ctx context.Context, user *
 	}()
 
 	userQuery := `
-		INSERT INTO users (id, full_name, email, phone, password_hash, status, first_setup_completed, created_at, updated_at)
-		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, NOW(), NOW())
+		INSERT INTO users (id, full_name, email, phone, password_hash, status, first_setup_completed, email_verified_at, created_at, updated_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
 		RETURNING id, created_at, updated_at
 	`
 	status := string(user.Status)
@@ -240,6 +237,7 @@ func (r *authRepository) CreateUserWithSocialAccount(ctx context.Context, user *
 		user.PasswordHash,
 		status,
 		user.FirstSetupCompleted,
+		user.EmailVerifiedAt,
 	).Scan(&user.ID, &user.CreatedAt, &user.UpdatedAt); err != nil {
 		return err
 	}
@@ -433,6 +431,16 @@ func (r *authRepository) RevokeSession(ctx context.Context, tokenID string) erro
 	return tx.Commit()
 }
 
+func revokeUserTokensTx(ctx context.Context, tx *sql.Tx, userID string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (r *authRepository) RevokeAllUserTokens(ctx context.Context, userID string) error {
 	if r.db == nil {
 		return ErrNilDB
@@ -446,10 +454,156 @@ func (r *authRepository) RevokeAllUserTokens(ctx context.Context, userID string)
 		_ = tx.Rollback()
 	}()
 
-	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID); err != nil {
+	if err := revokeUserTokensTx(ctx, tx, userID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID); err != nil {
+	return tx.Commit()
+}
+
+func (r *authRepository) CreateOTPRequest(ctx context.Context, otpReq *model.OTPRequest) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	// Invalidate prior active codes for the same identifier/purpose so only the latest code remains usable.
+	const invalidateQ = `
+		UPDATE otp_requests
+		SET expires_at = NOW()
+		WHERE identifier = $1 AND purpose = $2 AND verified_at IS NULL AND expires_at > NOW()
+	`
+	if _, err := tx.ExecContext(ctx, invalidateQ, otpReq.Identifier, otpReq.Purpose); err != nil {
+		return err
+	}
+
+	const insertQ = `
+		INSERT INTO otp_requests (id, identifier, otp_hash, purpose, attempts, expires_at, created_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, 0, $5, NOW())
+		RETURNING id, created_at
+	`
+	if err := tx.QueryRowContext(ctx, insertQ, otpReq.ID, otpReq.Identifier, otpReq.OTPHash, otpReq.Purpose, otpReq.ExpiresAt).
+		Scan(&otpReq.ID, &otpReq.CreatedAt); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (r *authRepository) FindLatestOTPRequest(ctx context.Context, identifier, purpose string) (*model.OTPRequest, error) {
+	if r.db == nil {
+		return nil, ErrNilDB
+	}
+
+	const query = `
+		SELECT id, identifier, otp_hash, purpose, attempts, expires_at, verified_at, created_at
+		FROM otp_requests
+		WHERE identifier = $1 AND purpose = $2
+		ORDER BY created_at DESC
+		LIMIT 1
+	`
+	var o model.OTPRequest
+	err := r.db.QueryRowContext(ctx, query, identifier, purpose).Scan(
+		&o.ID,
+		&o.Identifier,
+		&o.OTPHash,
+		&o.Purpose,
+		&o.Attempts,
+		&o.ExpiresAt,
+		&o.VerifiedAt,
+		&o.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrOTPNotFound
+		}
+		return nil, err
+	}
+	return &o, nil
+}
+
+func (r *authRepository) DeleteOTPRequest(ctx context.Context, otpID string) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+	_, err := r.db.ExecContext(ctx, `DELETE FROM otp_requests WHERE id = $1::uuid AND verified_at IS NULL`, otpID)
+	return err
+}
+
+func (r *authRepository) IncrementOTPAttempts(ctx context.Context, otpID string) (int, error) {
+	if r.db == nil {
+		return 0, ErrNilDB
+	}
+
+	var attempts int
+	err := r.db.QueryRowContext(ctx, `UPDATE otp_requests SET attempts = attempts + 1 WHERE id = $1::uuid RETURNING attempts`, otpID).Scan(&attempts)
+	return attempts, err
+}
+
+func consumeOTPTx(ctx context.Context, tx *sql.Tx, otpID string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE otp_requests SET verified_at = NOW() WHERE id = $1::uuid AND verified_at IS NULL`, otpID)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrOTPAlreadyConsumed
+	}
+	return nil
+}
+
+func (r *authRepository) VerifyEmailAndConsumeOTP(ctx context.Context, userID, otpID string) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if err := consumeOTPTx(ctx, tx, otpID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW()), updated_at = NOW() WHERE id = $1::uuid`, userID); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (r *authRepository) ResetPasswordAndConsumeOTP(ctx context.Context, userID, otpID, newPasswordHash string) error {
+	if r.db == nil {
+		return ErrNilDB
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if err := consumeOTPTx(ctx, tx, otpID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = $1, email_verified_at = COALESCE(email_verified_at, NOW()), updated_at = NOW() WHERE id = $2::uuid`, newPasswordHash, userID); err != nil {
+		return err
+	}
+	if err := revokeUserTokensTx(ctx, tx, userID); err != nil {
 		return err
 	}
 

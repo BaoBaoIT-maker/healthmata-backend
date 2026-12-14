@@ -7,6 +7,7 @@ import (
 
 	"healthmata/internal/auth/handler"
 	"healthmata/internal/auth/middleware"
+	"healthmata/internal/auth/otp"
 	"healthmata/internal/auth/repository"
 	"healthmata/internal/auth/service"
 	"healthmata/internal/auth/strategy"
@@ -16,38 +17,54 @@ import (
 
 const (
 	RouteGroupPrefix        = "/auth"
-	HealthRoutePath         = "/health"
-	RootHealthRoutePath     = "/"
-	SignInEmailRoutePath    = "/sign-in/email"
-	SignInSocialRoutePath   = "/sign-in/social"
-	RecoveryRoutePath       = "/recovery"
-	RestoreSessionRoutePath = "/session/restore"
-	LinkProviderRoutePath   = "/providers/link"
-	SessionRoutePath        = "/session"
+	HealthRoutePath             = "/health"
+	RootHealthRoutePath         = "/"
+	RegistrationsRoutePath      = "/registrations"
+	EmailVerifyRoutePath        = "/email-verifications"
+	EmailVerifyConfirmRoutePath = "/email-verifications/confirm"
+	SignInEmailRoutePath        = "/sign-in/email"
+	SignInSocialRoutePath       = "/sign-in/social"
+	RecoveryRoutePath           = "/recovery"
+	RecoveryConfirmRoutePath    = "/recoveries/confirm"
+	RestoreSessionRoutePath     = "/session/restore"
+	LinkProviderRoutePath       = "/providers/link"
+	SessionRoutePath            = "/session"
 
+	BucketRegister     = "auth-register"
 	BucketSignInEmail  = "auth-sign-in-email"
 	BucketRecovery     = "auth-recovery"
+	BucketEmailVerify  = "auth-email-verify"
+	BucketOTPConfirm   = "auth-otp-confirm"
 	BucketSignInSocial = "auth-sign-in-social"
 	BucketRestore      = "auth-restore"
 	BucketSensitive    = "auth-sensitive"
+	BucketSessionRead  = "auth-session-read"
 )
 
 // AuthRateLimiters holds per-route rate limiters for auth endpoints.
 type AuthRateLimiters struct {
+	Register     gin.HandlerFunc
 	SignInEmail  gin.HandlerFunc
 	Recovery     gin.HandlerFunc
+	EmailVerify  gin.HandlerFunc
+	OTPConfirm   gin.HandlerFunc
 	SignInSocial gin.HandlerFunc
 	Restore      gin.HandlerFunc
 	Sensitive    gin.HandlerFunc
+	SessionRead  gin.HandlerFunc
 }
 
 func defaultAuthRateLimiters(sec config.SecurityPolicy) AuthRateLimiters {
 	return AuthRateLimiters{
+		Register:     middleware.NewAuthRateLimiter(BucketRegister, sec.AuthRegister.MaxRequests, sec.AuthRegister.Window, sec.RateLimitMaxEntries, false),
 		SignInEmail:  middleware.NewAuthRateLimiter(BucketSignInEmail, sec.AuthSignInEmail.MaxRequests, sec.AuthSignInEmail.Window, sec.RateLimitMaxEntries, false),
 		Recovery:     middleware.NewAuthRateLimiter(BucketRecovery, sec.AuthRecovery.MaxRequests, sec.AuthRecovery.Window, sec.RateLimitMaxEntries, false),
+		EmailVerify:  middleware.NewAuthRateLimiter(BucketEmailVerify, sec.AuthEmailVerify.MaxRequests, sec.AuthEmailVerify.Window, sec.RateLimitMaxEntries, false),
+		OTPConfirm:   middleware.NewAuthRateLimiter(BucketOTPConfirm, sec.AuthOTPConfirm.MaxRequests, sec.AuthOTPConfirm.Window, sec.RateLimitMaxEntries, false),
 		SignInSocial: middleware.NewAuthRateLimiter(BucketSignInSocial, sec.AuthSocial.MaxRequests, sec.AuthSocial.Window, sec.RateLimitMaxEntries, false),
 		Restore:      middleware.NewAuthRateLimiter(BucketRestore, sec.AuthRestore.MaxRequests, sec.AuthRestore.Window, sec.RateLimitMaxEntries, false),
 		Sensitive:    middleware.NewAuthRateLimiter(BucketSensitive, sec.AuthSensitive.MaxRequests, sec.AuthSensitive.Window, sec.RateLimitMaxEntries, true),
+		SessionRead:  middleware.NewAuthRateLimiter(BucketSessionRead, sec.AuthSessionRead.MaxRequests, sec.AuthSessionRead.Window, sec.RateLimitMaxEntries, true),
 	}
 }
 
@@ -72,12 +89,17 @@ func RegisterRoutesWithLimiters(
 		authGroup.GET(HealthRoutePath, authHandler.Health)
 		authGroup.HEAD(HealthRoutePath, authHandler.Health)
 
+		authGroup.POST(RegistrationsRoutePath, pkgmiddleware.NonNilHandlers(limiters.Register, authHandler.Register)...)
+		authGroup.POST(EmailVerifyRoutePath, pkgmiddleware.NonNilHandlers(limiters.EmailVerify, authHandler.RequestEmailVerification)...)
+		authGroup.POST(EmailVerifyConfirmRoutePath, pkgmiddleware.NonNilHandlers(limiters.OTPConfirm, authHandler.ConfirmEmailVerification)...)
 		authGroup.POST(SignInEmailRoutePath, pkgmiddleware.NonNilHandlers(limiters.SignInEmail, authHandler.SignInEmail)...)
 		authGroup.POST(RecoveryRoutePath, pkgmiddleware.NonNilHandlers(limiters.Recovery, authHandler.Recovery)...)
+		authGroup.POST(RecoveryConfirmRoutePath, pkgmiddleware.NonNilHandlers(limiters.OTPConfirm, authHandler.ConfirmRecovery)...)
 		authGroup.POST(SignInSocialRoutePath, pkgmiddleware.NonNilHandlers(limiters.SignInSocial, authHandler.SignInSocial)...)
 		authGroup.POST(RestoreSessionRoutePath, pkgmiddleware.NonNilHandlers(limiters.Restore, authHandler.RestoreSession)...)
 
 		// Protected endpoints run authMW first so rate limiting keys off verified userID rather than shared NAT IP.
+		authGroup.GET(SessionRoutePath, pkgmiddleware.NonNilHandlers(authMW, limiters.SessionRead, authHandler.GetSession)...)
 		authGroup.POST(LinkProviderRoutePath, pkgmiddleware.NonNilHandlers(authMW, limiters.Sensitive, authHandler.LinkProvider)...)
 		authGroup.DELETE(SessionRoutePath, pkgmiddleware.NonNilHandlers(authMW, limiters.Sensitive, authHandler.Logout)...)
 	}
@@ -86,8 +108,21 @@ func RegisterRoutesWithLimiters(
 // InitModule wires the auth repository, strategies, service, and handler layers using the provided DB connection pool and config.
 func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) *handler.AuthHandler {
 	repo := repository.NewAuthRepository(db)
-	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, cfg.FacebookAppID, cfg.FacebookAppSecret, nil)
-	svc := service.NewAuthService(repo, strategies, cfg.JWTSecret, cfg.JWTAccessExpiry, cfg.JWTRefreshExpiry)
+	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, nil)
+	svc := service.NewAuthServiceWithOTP(
+		repo,
+		strategies,
+		cfg.JWTSecret,
+		cfg.JWTAccessExpiry,
+		cfg.JWTRefreshExpiry,
+		otp.NewDefaultOTPProvider(config.DefaultOTPLength),
+		otp.NewEmailSender(cfg.Mail),
+		service.OTPPolicy{
+			Expiry:      config.DefaultOTPExpiry,
+			MaxAttempts: config.DefaultOTPMaxAttempts,
+			Cooldown:    config.DefaultOTPCooldown,
+		},
+	)
 	authMW := middleware.RequireAuth(cfg.JWTSecret, repo)
 	h := handler.NewAuthHandler(svc)
 	RegisterRoutesWithLimiters(router, h, defaultAuthRateLimiters(config.DefaultSecurityPolicy()), authMW)

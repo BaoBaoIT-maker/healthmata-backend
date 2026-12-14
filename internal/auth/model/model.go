@@ -9,6 +9,9 @@ const (
 	UserStatusActive   UserStatus = "active"
 	UserStatusDisabled UserStatus = "disabled"
 	UserStatusDeleted  UserStatus = "deleted"
+
+	OTPPurposeEmailVerify      = "email_verification"
+	OTPPurposePasswordRecovery = "password_recovery"
 )
 
 // User represents a row in the users table.
@@ -20,6 +23,7 @@ type User struct {
 	PasswordHash        *string    `json:"-" db:"password_hash"`
 	Status              UserStatus `json:"status" db:"status"`
 	FirstSetupCompleted bool       `json:"first_setup_completed" db:"first_setup_completed"`
+	EmailVerifiedAt     *time.Time `json:"email_verified_at,omitempty" db:"email_verified_at"`
 	CreatedAt           time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at" db:"updated_at"`
 }
