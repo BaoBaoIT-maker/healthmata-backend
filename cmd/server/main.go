@@ -73,9 +73,10 @@ func main() {
 		medication.InitModule(apiGroup, db, authMW)
 		profileAuthz := authz.NewSQLProfileAuthorizer(db)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
+		reportGeminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, config.GeminiReportTimeout)
 		healthSvc, healthRepo := health.InitModule(apiGroup, db, authMW, profileAuthz, geminiClient, cfg.Gemini.Provider)
 		reminder.InitModule(apiGroup, db, authMW, profileAuthz)
-		reportWorker = report.InitModule(apiGroup, db, authMW, profileAuthz, healthSvc, healthRepo, geminiClient, cfg.Gemini.Provider)
+		reportWorker = report.InitModule(apiGroup, db, authMW, profileAuthz, healthSvc, healthRepo, reportGeminiClient, cfg.Gemini.Provider)
 
 		// Root domain health check reusing authHandler.Health (Option B)
 		router.GET(RootRoute, authHandler.Health)
