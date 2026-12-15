@@ -87,6 +87,16 @@ const (
 
 	RateLimitProfileWriteRequests = 20
 	RateLimitProfileWriteWindow   = 1 * time.Minute
+
+	// Flow 03 dose event & history bounds (zero hard-coded magic numbers in medication service)
+	DoseMaxFutureClockSkew     = 5 * time.Minute
+	DoseEarlyConfirmWindow     = 2 * time.Hour
+	DoseBackfillAndAmendWindow = 7 * 24 * time.Hour
+	MaxDoseEventNoteRunes      = 255
+	DefaultDoseHistoryLimit    = 20
+	MaxDoseHistoryLimit        = 100
+	DefaultDoseHistoryDays     = 30
+	MaxDoseHistoryRangeDays    = 90
 )
 
 // RateLimitRule defines threshold parameters for a single route rate-limit bucket.

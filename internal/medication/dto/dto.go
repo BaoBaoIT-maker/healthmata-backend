@@ -1,5 +1,7 @@
 package dto
 
+import "encoding/json"
+
 // RecurrenceRule encapsulates the schedule recurrence frequency and timing rules.
 type RecurrenceRule struct {
 	Type        string   `json:"type"`                   // "DAILY", "WEEKDAYS", "ONE_TIME"
@@ -112,4 +114,137 @@ type StopScheduleResponse struct {
 	EffectiveAt      string          `json:"effective_at"`
 	ReminderStatus   *ReminderStatus `json:"reminder_status,omitempty"`
 	OccurrencesCount int             `json:"occurrences_count,omitempty"`
+}
+
+// DoseEventSummary represents a concise view of a recorded dose event.
+type DoseEventSummary struct {
+	EventID         string  `json:"event_id"`
+	OccurrenceID    string  `json:"occurrence_id"`
+	OperationID     string  `json:"operation_id"`
+	ActorAccountID  string  `json:"actor_account_id"`
+	Type            string  `json:"type"`
+	ReportedTakenAt *string `json:"reported_taken_at,omitempty"`
+	RecordedAt      string  `json:"recorded_at"`
+	TargetEventID   *string `json:"target_event_id,omitempty"`
+	Note            *string `json:"note,omitempty"`
+}
+
+// TodayOccurrenceItem represents a single scheduled dose on the Today screen (s04).
+type TodayOccurrenceItem struct {
+	OccurrenceID    string            `json:"occurrence_id"`
+	ScheduleID      string            `json:"schedule_id"`
+	ScheduleVersion int               `json:"schedule_version"`
+	MedicationName  string            `json:"medication_name"`
+	Instructions    string            `json:"instructions"`
+	ScheduledAt     string            `json:"scheduled_at"`
+	Timezone        string            `json:"timezone"`
+	Status          string            `json:"status"`
+	ReportStatus    string            `json:"report_status"`
+	Version         int               `json:"version"`
+	CurrentEvent    *DoseEventSummary `json:"current_event,omitempty"`
+	AllowedActions  []string          `json:"allowed_actions"`
+}
+
+// TodaySummary represents daily counts on the Today screen (s04).
+type TodaySummary struct {
+	Total       int `json:"total"`
+	Confirmed   int `json:"confirmed"`
+	Unconfirmed int `json:"unconfirmed"`
+	Skipped     int `json:"skipped"`
+}
+
+// TodayResponse represents the response payload for GET /profiles/{profileId}/today.
+type TodayResponse struct {
+	ProfileID string                `json:"profile_id"`
+	Date      string                `json:"date"`
+	Timezone  string                `json:"timezone"`
+	Summary   TodaySummary          `json:"summary"`
+	Items     []TodayOccurrenceItem `json:"items"`
+}
+
+// OccurrenceDetailResponse represents the response payload for GET /profiles/{profileId}/dose-occurrences/{occurrenceId}.
+type OccurrenceDetailResponse struct {
+	OccurrenceID    string             `json:"occurrence_id"`
+	ProfileID       string             `json:"profile_id"`
+	ScheduleID      string             `json:"schedule_id"`
+	ScheduleVersion int                `json:"schedule_version"`
+	MedicationName  string             `json:"medication_name"`
+	Instructions    string             `json:"instructions"`
+	ScheduledAt     string             `json:"scheduled_at"`
+	Timezone        string             `json:"timezone"`
+	Status          string             `json:"status"`
+	ReportStatus    string             `json:"report_status"`
+	Version         int                `json:"version"`
+	CurrentEvent    *DoseEventSummary  `json:"current_event,omitempty"`
+	Events          []DoseEventSummary `json:"events"`
+	AllowedActions  []string           `json:"allowed_actions"`
+}
+
+// RecordDoseEventRequest represents the payload for POST /profiles/{profileId}/dose-occurrences/{occurrenceId}/events.
+type RecordDoseEventRequest struct {
+	Type            string  `json:"type"`
+	ExpectedVersion int     `json:"expected_version"`
+	ReportedTakenAt *string `json:"reported_taken_at,omitempty"`
+	TargetEventID   *string `json:"target_event_id,omitempty"`
+	Note            *string `json:"note,omitempty"`
+}
+
+// RecordDoseEventResponse represents the 201 Created response matching Flow 03 contract.
+type RecordDoseEventResponse struct {
+	OperationID       string  `json:"operation_id"`
+	OperationStatus   string  `json:"operation_status"`
+	ProfileID         string  `json:"profile_id"`
+	OccurrenceID      string  `json:"occurrence_id"`
+	EventID           string  `json:"event_id"`
+	ActorAccountID    string  `json:"actor_account_id"`
+	OccurrenceVersion int     `json:"occurrence_version"`
+	ScheduledAt       string  `json:"scheduled_at"`
+	ReportedTakenAt   *string `json:"reported_taken_at,omitempty"`
+	RecordedAt        string  `json:"recorded_at"`
+	ReportStatus      string  `json:"report_status"`
+	TargetEventID     *string `json:"target_event_id,omitempty"`
+}
+
+// DoseHistoryItem represents a single event entry in GET /profiles/{profileId}/dose-history (s13).
+type DoseHistoryItem struct {
+	EventID         string  `json:"event_id"`
+	OccurrenceID    string  `json:"occurrence_id"`
+	ScheduleID      string  `json:"schedule_id"`
+	ScheduleVersion int     `json:"schedule_version"`
+	MedicationName  string  `json:"medication_name"`
+	ScheduledAt     string  `json:"scheduled_at"`
+	Timezone        string  `json:"timezone"`
+	ActorAccountID  string  `json:"actor_account_id"`
+	Type            string  `json:"type"`
+	ReportedTakenAt *string `json:"reported_taken_at,omitempty"`
+	RecordedAt      string  `json:"recorded_at"`
+	TargetEventID   *string `json:"target_event_id,omitempty"`
+	Note            *string `json:"note,omitempty"`
+}
+
+// CursorPaginationMeta holds cursor pagination metadata for history endpoints.
+type CursorPaginationMeta struct {
+	Limit      int     `json:"limit"`
+	NextCursor *string `json:"next_cursor,omitempty"`
+	HasMore    bool    `json:"has_more"`
+}
+
+// DoseHistoryResponse represents the response payload for GET /profiles/{profileId}/dose-history.
+type DoseHistoryResponse struct {
+	ProfileID  string               `json:"profile_id"`
+	From       string               `json:"from"`
+	To         string               `json:"to"`
+	Timezone   string               `json:"timezone"`
+	Items      []DoseHistoryItem    `json:"items"`
+	Pagination CursorPaginationMeta `json:"pagination"`
+}
+
+// OperationStatusResponse represents the response payload for GET /operations/{operationId} (s38).
+type OperationStatusResponse struct {
+	OperationID     string          `json:"operation_id"`
+	OperationStatus string          `json:"operation_status"`
+	ResourceScope   string          `json:"resource_scope"`
+	CommandType     string          `json:"command_type"`
+	Result          json.RawMessage `json:"result,omitempty"`
+	CreatedAt       string          `json:"created_at"`
 }

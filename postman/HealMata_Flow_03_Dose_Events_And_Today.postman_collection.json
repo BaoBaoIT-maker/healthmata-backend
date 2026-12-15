@@ -1,0 +1,327 @@
+{
+	"info": {
+		"_postman_id": "e4a9b321-7f4d-4c8a-9c21-8b7e5f6a1d03",
+		"name": "HealMata - Flow 03 Today, Dose Events, History & Operations",
+		"description": "Postman collection for Phase 1 / Flow 03 & Flow 09 operation lookup: GET /profiles/{profileId}/today, GET /dose-occurrences/{occurrenceId}, POST /dose-occurrences/{occurrenceId}/events (CONFIRM_TAKEN, AMEND, Idempotency, OCC), GET /dose-history (cursor pagination), and GET /operations/{operationId}.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{ "key": "baseUrl", "value": "http://localhost:8080", "type": "string" },
+		{ "key": "apiPrefix", "value": "/api/v1", "type": "string" },
+		{ "key": "accessToken", "value": "", "type": "string" },
+		{ "key": "profileId", "value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "type": "string" },
+		{ "key": "otherProfileId", "value": "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22", "type": "string" },
+		{ "key": "occurrenceId", "value": "", "type": "string" },
+		{ "key": "occurrenceVersion", "value": "1", "type": "string" },
+		{ "key": "initialOccurrenceVersion", "value": "1", "type": "string" },
+		{ "key": "eventId", "value": "", "type": "string" },
+		{ "key": "operationId", "value": "", "type": "string" }
+	],
+	"item": [
+		{
+			"name": "00. Auth - Sign In Email (Auto-save Token)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Content-Type", "value": "application/json" }],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"email\": \"test@example.com\",\n  \"password\": \"CorrectPassword123!\",\n  \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["auth", "sign-in", "email"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"var res = pm.response.json();",
+							"if (res.data && res.data.session && res.data.session.access_token) {",
+							"  pm.collectionVariables.set('accessToken', res.data.session.access_token);",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "01. GET Today Occurrences (s04 - 200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/today",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "today"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.test('Today summary and items exist', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.success).to.eql(true);",
+							"  pm.expect(res.message).to.eql('TODAY_SCHEDULE_FOUND');",
+							"  pm.expect(res.data.items).to.be.an('array');",
+							"  if (res.data.items.length > 0) {",
+							"    var nowMs = Date.now();",
+							"    var twoHoursMs = 2 * 60 * 60 * 1000;",
+							"    var pending = res.data.items.find(function (x) {",
+							"      return x.status === 'PENDING' && new Date(x.scheduled_at).getTime() <= nowMs + twoHoursMs;",
+							"    }) || res.data.items.find(function (x) { return x.status === 'PENDING'; }) || res.data.items[0];",
+							"    pm.collectionVariables.set('occurrenceId', pending.occurrence_id);",
+							"    pm.collectionVariables.set('occurrenceVersion', String(pending.version));",
+							"  }",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "02. GET Occurrence Detail (s12 - 200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/dose-occurrences/{{occurrenceId}}",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "dose-occurrences", "{{occurrenceId}}"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.test('Occurrence detail matches contract', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.success).to.eql(true);",
+							"  pm.expect(res.message).to.eql('DOSE_OCCURRENCE_FOUND');",
+							"  pm.expect(res.data.events).to.be.an('array');",
+							"  pm.expect(res.data.allowed_actions).to.be.an('array');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "03. POST Record Dose Event CONFIRM_TAKEN (201 Created)",
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": {
+						"exec": [
+							"pm.collectionVariables.set('initialOccurrenceVersion', pm.collectionVariables.get('occurrenceVersion') || '1');",
+							"pm.collectionVariables.set('operationId', pm.variables.replaceIn('{{$guid}}'));"
+						],
+						"type": "text/javascript"
+					}
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 201 Created', function () { pm.response.to.have.status(201); });",
+							"pm.test('Dose event recorded and version incremented', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.success).to.eql(true);",
+							"  pm.expect(res.message).to.eql('DOSE_EVENT_RECORDED');",
+							"  pm.expect(res.data.report_status).to.eql('CONFIRMED');",
+							"  pm.collectionVariables.set('eventId', res.data.event_id);",
+							"  pm.collectionVariables.set('occurrenceVersion', String(res.data.occurrence_version));",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Idempotency-Key", "value": "{{operationId}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"type\": \"CONFIRM_TAKEN\",\n  \"expected_version\": {{occurrenceVersion}}\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/dose-occurrences/{{occurrenceId}}/events",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "dose-occurrences", "{{occurrenceId}}", "events"]
+				}
+			}
+		},
+		{
+			"name": "04. POST Record Dose Event Idempotent Retry (201 Created - Same Event)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Idempotency-Key", "value": "{{operationId}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"type\": \"CONFIRM_TAKEN\",\n  \"expected_version\": {{initialOccurrenceVersion}}\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/dose-occurrences/{{occurrenceId}}/events",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "dose-occurrences", "{{occurrenceId}}", "events"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 201 Created', function () { pm.response.to.have.status(201); });",
+							"pm.test('Returns identical event_id on retry', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.data.event_id).to.eql(pm.collectionVariables.get('eventId'));",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "05. POST Record Dose Event Key Reuse Conflict (409 OPERATION_KEY_REUSED)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Idempotency-Key", "value": "{{operationId}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"type\": \"SKIP\",\n  \"expected_version\": {{initialOccurrenceVersion}}\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/dose-occurrences/{{occurrenceId}}/events",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "dose-occurrences", "{{occurrenceId}}", "events"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 409 Conflict', function () { pm.response.to.have.status(409); });",
+							"pm.test('Error code is OPERATION_KEY_REUSED', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.error.code).to.eql('OPERATION_KEY_REUSED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "06. GET Dose History (s13 - 200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/dose-history?limit=20",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "dose-history"],
+					"query": [{ "key": "limit", "value": "20" }]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.test('History items and cursor pagination exist', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.success).to.eql(true);",
+							"  pm.expect(res.message).to.eql('DOSE_HISTORY_FOUND');",
+							"  pm.expect(res.data.items).to.be.an('array');",
+							"  pm.expect(res.data.pagination).to.have.property('has_more');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "07. GET Operation Status (s38 - 200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/operations/{{operationId}}",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["operations", "{{operationId}}"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.test('Operation result matches', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.success).to.eql(true);",
+							"  pm.expect(res.message).to.eql('OPERATION_FOUND');",
+							"  pm.expect(res.data.operation_status).to.eql('SUCCEEDED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "08. Cross-Profile Today (403 ACCESS_DENIED)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{otherProfileId}}/today",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{otherProfileId}}", "today"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 403 Forbidden', function () { pm.response.to.have.status(403); });",
+							"pm.test('Error code is ACCESS_DENIED', function () {",
+							"  var res = pm.response.json();",
+							"  pm.expect(res.error.code).to.eql('ACCESS_DENIED');",
+							"});"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		}
+	]
+}

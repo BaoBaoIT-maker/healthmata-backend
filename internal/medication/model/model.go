@@ -21,16 +21,29 @@ const (
 	OccurrenceStatusTaken   = "TAKEN"
 	OccurrenceStatusSkipped = "SKIPPED"
 
+	// Normalized report statuses matching HM-FLOW-03
+	ReportStatusUnconfirmed = "UNCONFIRMED"
+	ReportStatusConfirmed   = "CONFIRMED"
+	ReportStatusSkipped     = "SKIPPED"
+
+	// Dose event types
+	DoseEventConfirmTaken = "CONFIRM_TAKEN"
+	DoseEventSkip         = "SKIP"
+	DoseEventAmend        = "AMEND"
+	DoseEventUnconfirm    = "UNCONFIRM"
+
 	// Operation status
 	OperationStatusProcessing = "PROCESSING"
 	OperationStatusSucceeded  = "SUCCEEDED"
 	OperationStatusRejected   = "REJECTED"
 
 	// Operation command types and scopes
-	CommandCreateSchedule          = "CREATE_SCHEDULE"
-	CommandUpdateSchedule          = "UPDATE_SCHEDULE"
-	CommandStopSchedule            = "STOP_SCHEDULE"
+	CommandCreateSchedule           = "CREATE_SCHEDULE"
+	CommandUpdateSchedule           = "UPDATE_SCHEDULE"
+	CommandStopSchedule             = "STOP_SCHEDULE"
+	CommandRecordDoseEvent          = "RECORD_DOSE_EVENT"
 	ResourceScopeMedicationSchedule = "medication_schedule"
+	ResourceScopeDoseOccurrence     = "dose_occurrence"
 
 	// Default timezone if profile or payload is empty
 	DefaultTimezone = "Asia/Ho_Chi_Minh"
@@ -100,6 +113,20 @@ type Operation struct {
 	Status          string          `json:"status"`
 	ResponsePayload json.RawMessage `json:"response_payload"`
 	CreatedAt       time.Time       `json:"created_at"`
+}
+
+// DoseEvent represents an immutable medication intake confirmation, skip, amendment, or unconfirmation event.
+type DoseEvent struct {
+	ID              string     `json:"id"`
+	OccurrenceID    string     `json:"occurrence_id"`
+	ProfileID       string     `json:"profile_id"`
+	OperationID     string     `json:"operation_id"`
+	ActorAccountID  string     `json:"actor_account_id"`
+	EventType       string     `json:"event_type"`
+	ReportedTakenAt *time.Time `json:"reported_taken_at,omitempty"`
+	RecordedAt      time.Time  `json:"recorded_at"`
+	TargetEventID   *string    `json:"target_event_id,omitempty"`
+	Note            *string    `json:"note,omitempty"`
 }
 
 // IsValidUUID validates whether a string matches the canonical 8-4-4-4-12 UUID format.

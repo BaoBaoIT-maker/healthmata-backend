@@ -17,6 +17,11 @@ const (
 	MedicationSchedulesSubpath = "/:profileId/medication-schedules"
 	ScheduleDetailSubpath      = "/:profileId/medication-schedules/:scheduleId"
 	StopScheduleSubpath        = "/:profileId/medication-schedules/:scheduleId/stop"
+	TodaySubpath               = "/:profileId/today"
+	DoseOccurrenceDetailPath   = "/:profileId/dose-occurrences/:occurrenceId"
+	DoseEventsSubpath          = "/:profileId/dose-occurrences/:occurrenceId/events"
+	DoseHistorySubpath         = "/:profileId/dose-history"
+	OperationDetailRoutePath   = "/operations/:operationId"
 
 	BucketMedicationRead  = "medication-read"
 	BucketMedicationWrite = "medication-write"
@@ -42,8 +47,10 @@ func RegisterRoutesWithLimiters(router gin.IRouter, h *handler.MedicationHandler
 // InitModule wires the repository, service, and handler layers using the provided DB pool, auth middleware, and rate limiters.
 func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc) {
 	repo := repository.NewMedicationRepository(db)
-	svc := service.NewMedicationService(repo)
+	doseRepo := repository.NewDoseRepository(db)
+	svc := service.NewMedicationServiceWithDose(repo, doseRepo)
 	h := handler.NewMedicationHandler(svc)
+	dh := handler.NewDoseHandler(svc)
 
 	sec := config.DefaultSecurityPolicy()
 	keyByUser := middleware.KeyByContextKeyOrIP(handler.ContextKeyUserID)
@@ -63,6 +70,19 @@ func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc) {
 	})
 
 	RegisterRoutesWithLimiters(router, h, authMW, readLimiter, writeLimiter)
+	RegisterDoseRoutesWithLimiters(router, dh, authMW, readLimiter, writeLimiter)
+}
+
+// RegisterDoseRoutesWithLimiters mounts Flow 03 (today, dose occurrences, events, history) and operation status routes.
+func RegisterDoseRoutesWithLimiters(router gin.IRouter, dh *handler.DoseHandler, authMW, readLimiter, writeLimiter gin.HandlerFunc) {
+	profiles := router.Group(ProfilesRouteGroup)
+	{
+		profiles.GET(TodaySubpath, middleware.NonNilHandlers(authMW, readLimiter, dh.GetToday)...)
+		profiles.GET(DoseOccurrenceDetailPath, middleware.NonNilHandlers(authMW, readLimiter, dh.GetOccurrenceDetail)...)
+		profiles.POST(DoseEventsSubpath, middleware.NonNilHandlers(authMW, writeLimiter, dh.RecordDoseEvent)...)
+		profiles.GET(DoseHistorySubpath, middleware.NonNilHandlers(authMW, readLimiter, dh.GetDoseHistory)...)
+	}
+	router.GET(OperationDetailRoutePath, middleware.NonNilHandlers(authMW, readLimiter, dh.GetOperationStatus)...)
 }
 
 // InitModuleWithService allows mounting routes with a custom MedicationService (for testing or mocks).

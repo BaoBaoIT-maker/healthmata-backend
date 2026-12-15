@@ -9,12 +9,14 @@ var (
 	// Sentinel errors for medication domain logic
 	ErrAuthRequired       = errors.New("authentication required")
 	ErrAccessDenied       = errors.New("access denied: account does not have permission for this profile")
-	ErrProfileNotFound    = errors.New("profile not found")
-	ErrScheduleNotFound   = errors.New("medication schedule not found")
+	ErrProfileNotFound       = errors.New("profile not found")
+	ErrScheduleNotFound      = errors.New("medication schedule not found")
+	ErrOccurrenceNotFound    = errors.New("dose occurrence not found")
+	ErrOperationNotFound     = errors.New("operation not found")
 	ErrOperationKeyReused    = errors.New("idempotency key reused with different payload")
 	ErrValidationFailed      = errors.New("validation failed")
-	ErrVersionConflict       = errors.New("schedule version conflict")
-	ErrResourceStateConflict = errors.New("resource state conflict: schedule is not active")
+	ErrVersionConflict       = errors.New("resource version conflict")
+	ErrResourceStateConflict = errors.New("resource state conflict")
 	ErrInternalError         = errors.New("internal server error")
 )
 
@@ -73,6 +75,8 @@ var errCodeMap = []struct {
 	{ErrAccessDenied, ACCESS_DENIED},
 	{ErrProfileNotFound, RESOURCE_NOT_FOUND},
 	{ErrScheduleNotFound, RESOURCE_NOT_FOUND},
+	{ErrOccurrenceNotFound, RESOURCE_NOT_FOUND},
+	{ErrOperationNotFound, RESOURCE_NOT_FOUND},
 	{ErrOperationKeyReused, OPERATION_KEY_REUSED},
 	{ErrVersionConflict, VERSION_CONFLICT},
 	{ErrResourceStateConflict, RESOURCE_STATE_CONFLICT},

@@ -44,6 +44,8 @@ var expectedFiles = []string{
 	"000008_create_operations_table.down.sql",
 	"000009_add_email_verified_at_to_users.up.sql",
 	"000009_add_email_verified_at_to_users.down.sql",
+	"000010_create_dose_events_table.up.sql",
+	"000010_create_dose_events_table.down.sql",
 }
 
 var expectedTables = []string{
@@ -57,6 +59,7 @@ var expectedTables = []string{
 	"schedule_revisions",
 	"dose_occurrences",
 	"operations",
+	"dose_events",
 }
 
 var expectedIndexes = []string{
@@ -75,6 +78,8 @@ var expectedIndexes = []string{
 	"idx_dose_occurrences_profile_time",
 	"idx_dose_occurrences_schedule_id",
 	"idx_operations_actor_id",
+	"idx_dose_events_occurrence_recorded",
+	"idx_dose_events_profile_recorded",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.

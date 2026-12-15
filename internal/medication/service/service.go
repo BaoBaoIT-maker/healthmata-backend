@@ -70,7 +70,8 @@ type MedicationService interface {
 }
 
 type medicationService struct {
-	repo repository.MedicationRepository
+	repo     repository.MedicationRepository
+	doseRepo repository.DoseRepository
 }
 
 // NewMedicationService constructs an instance of MedicationService.

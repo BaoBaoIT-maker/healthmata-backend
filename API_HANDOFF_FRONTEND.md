@@ -41,6 +41,7 @@ Trong thư mục [`/postman`](./postman) của mã nguồn backend đã có sẵ
 | `HealMata_Flow_02_List_Medication_Schedules.postman_collection.json` | Flow 02: Lấy danh sách lịch thuốc có phân trang (`page`, `limit`) & lọc theo `status` |
 | `HealMata_Flow_02_Update_Medication_Schedule.postman_collection.json` | Flow 02: Cập nhật thông tin lịch thuốc (Kiểm soát xung đột OCC & Idempotency) |
 | `HealMata_Flow_02_Stop_Medication_Schedule.postman_collection.json` | Flow 02: Dừng lịch uống thuốc trong app (Popup HM-POP-04, bảo tồn lịch sử) |
+| `HealMata_Flow_03_Dose_Events_And_Today.postman_collection.json` | **Flow 03 (`s04`, `s12`, `s13`) & Flow 09 (`s38`):** Lấy lịch Hôm nay, chi tiết lần dùng, ghi nhận Đã uống/Hiệu chỉnh, Idempotency retry/conflict, Lịch sử cursor & Tra kết quả Operation |
 
 > [!TIP] **Cấu hình Collection Variables trong Postman (`HealMata_Auth_Contract`):**  
 > - **`baseUrl`**: `https://healthmata-api.onrender.com` *(hoặc `http://localhost:8080` khi chạy local — **KHÔNG** thêm `/api/v1` vào biến này)*.  
@@ -962,6 +963,123 @@ Dừng một lịch thuốc đang hiệu lực. Hệ thống sẽ chuyển trạ
 - **Hành vi xử lý trên Mobile:**
   - Khi nhận `reminder_status.enabled == false`, App gọi Native Notification Manager để hủy toàn bộ các local notifications đã lên lịch cho `schedule_id` này.
   - Cập nhật UI màn hình `s28` hiển thị pill trạng thái `"Đã dừng"` và disable nút dừng.
+
+---
+
+# PHẦN 3: FLOW 03 & TRA CỨU OPERATION — HÔM NAY, GHI NHẬN & HIỆU CHỈNH THUỐC
+*(Đối chiếu Prototype Flow 03: `s04`, `s12`, `s13`, `s13-edit`, `s38`)*
+
+## 1. Chi tiết các API Endpoints (Flow 03 & Flow 09 Operation Lookup)
+
+### 3.1. Lịch Hôm nay của Hồ sơ (`s04`)
+Lấy toàn bộ các lần dùng thuốc (`DoseOccurrence`) trong một ngày theo **múi giờ của hồ sơ**, kèm tổng hợp số lượng và các thao tác hợp lệ (`allowed_actions`).
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/today?date=YYYY-MM-DD` *(bỏ trống `date` mặc định lấy hôm nay theo múi giờ hồ sơ)*
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`TODAY_SCHEDULE_FOUND`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "date": "2026-12-15",
+      "timezone": "Asia/Ho_Chi_Minh",
+      "summary": {
+        "total": 2,
+        "confirmed": 1,
+        "unconfirmed": 1,
+        "skipped": 0
+      },
+      "items": [
+        {
+          "occurrence_id": "occ_7e8f9a10b2c3d4e5f6071829",
+          "schedule_id": "18f99e3d-71b3-4638-b7eb-d119fcdae580",
+          "schedule_version": 1,
+          "medication_name": "Amlodipine 5mg",
+          "instructions": "Uống 1 viên sau bữa ăn sáng",
+          "scheduled_at": "2026-12-15T01:00:00Z",
+          "timezone": "Asia/Ho_Chi_Minh",
+          "status": "PENDING",
+          "report_status": "UNCONFIRMED",
+          "version": 1,
+          "allowed_actions": ["CONFIRM_TAKEN", "SKIP"]
+        }
+      ]
+    },
+    "message": "TODAY_SCHEDULE_FOUND"
+  }
+  ```
+
+---
+
+### 3.2. Chi tiết Lần dùng Thuốc (`s12`)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/dose-occurrences/{occurrenceId}`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`DOSE_OCCURRENCE_FOUND`):** Trả snapshot `medication_name`, `instructions`, `report_status`, `version`, `current_event`, mảng `events[]` theo thứ tự mới nhất trước và `allowed_actions`.
+
+---
+
+### 3.3. Ghi nhận / Bỏ qua / Hiệu chỉnh / Bỏ xác nhận (`s12`, `s13-edit`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/dose-occurrences/{occurrenceId}/events`
+- **Headers:**
+  - `Authorization: Bearer <access_token>`
+  - `Idempotency-Key: <UUID>` *(nên luôn gửi để chống ghi trùng khi mất mạng/retry)*
+  - `Content-Type: application/json`
+- **Các loại `type` hợp lệ:**
+  - `"CONFIRM_TAKEN"`: Xác nhận đã uống khi `status == "PENDING"` (`reported_taken_at` tùy chọn chuẩn RFC3339, bỏ trống mặc định `NOW()`).
+  - `"SKIP"`: Đánh dấu bỏ qua khi `status == "PENDING"`.
+  - `"AMEND"`: Hiệu chỉnh giờ uống khi `status == "TAKEN"` — **bắt buộc** truyền `target_event_id` (UUID của `current_event.event_id`) và `reported_taken_at`.
+  - `"UNCONFIRM"`: Bỏ xác nhận nhầm khi `status` là `TAKEN` hoặc `SKIPPED` — **bắt buộc** truyền `target_event_id` (đưa lần dùng về `UNCONFIRMED` và vẫn giữ dấu vết event).
+- **Chính sách cửa sổ thời gian:** Chỉ cho ghi nhận sớm tối đa **`2 giờ`** trước `scheduled_at`, ghi bù/hiệu chỉnh trong vòng **`7 ngày`**, và `reported_taken_at <= NOW() + 5 phút`.
+- **Request Body ví dụ (`CONFIRM_TAKEN`):**
+  ```json
+  {
+    "type": "CONFIRM_TAKEN",
+    "expected_version": 1,
+    "reported_taken_at": "2026-12-15T08:02:00+07:00",
+    "note": "Đã uống sau ăn sáng"
+  }
+  ```
+- **Response `201 Created` (`DOSE_EVENT_RECORDED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "29f9d15d-c6c1-4564-b0e0-0b29cebd4a90",
+      "operation_status": "SUCCEEDED",
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "occurrence_id": "occ_7e8f9a10b2c3d4e5f6071829",
+      "event_id": "e1a2b3c4-d5e6-4f78-9012-abcdef123456",
+      "actor_account_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "occurrence_version": 2,
+      "scheduled_at": "2026-12-15T01:00:00Z",
+      "reported_taken_at": "2026-12-15T01:02:00Z",
+      "recorded_at": "2026-12-15T01:03:11Z",
+      "report_status": "CONFIRMED"
+    },
+    "message": "DOSE_EVENT_RECORDED"
+  }
+  ```
+
+---
+
+### 3.4. Lịch sử Ghi nhận Thuốc (`s13` — Cursor Pagination)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/dose-history?from=YYYY-MM-DD&to=YYYY-MM-DD&cursor=<opaque>&limit=20`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Ràng buộc:** Mặc định 30 ngày gần nhất, khoảng `from`–`to` tối đa `90 ngày`, `limit` mặc định `20` (tối đa `100`).
+- **Response `200 OK` (`DOSE_HISTORY_FOUND`):** Trả `items[]` (mới nhất trước, kèm `target_event_id` nếu là bản hiệu chỉnh) và `pagination: { limit, next_cursor, has_more }`.
+
+---
+
+### 3.5. Tra cứu Kết quả Thao tác (`s38` — Operation Lookup)
+Dùng khi app mất mạng ngay lúc gửi lệnh tạo/sửa/dừng lịch hoặc ghi nhận uống thuốc để kiểm tra server đã commit chưa trước khi thử lại.
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/operations/{operationId}`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`OPERATION_FOUND`):** Trả `operation_id`, `operation_status` (`SUCCEEDED`), `resource_scope`, `command_type`, `result` (payload gốc đã lưu) và `created_at`. Chỉ tài khoản đã tạo operation mới xem được (sai tài khoản trả `404 RESOURCE_NOT_FOUND`).
 
 ---
 
