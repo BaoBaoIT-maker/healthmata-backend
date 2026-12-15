@@ -42,6 +42,7 @@ Trong thư mục [`/postman`](./postman) của mã nguồn backend đã có sẵ
 | `HealMata_Flow_02_Update_Medication_Schedule.postman_collection.json` | Flow 02: Cập nhật thông tin lịch thuốc (Kiểm soát xung đột OCC & Idempotency) |
 | `HealMata_Flow_02_Stop_Medication_Schedule.postman_collection.json` | Flow 02: Dừng lịch uống thuốc trong app (Popup HM-POP-04, bảo tồn lịch sử) |
 | `HealMata_Flow_03_Dose_Events_And_Today.postman_collection.json` | **Flow 03 (`s04`, `s12`, `s13`) & Flow 09 (`s38`):** Lấy lịch Hôm nay, chi tiết lần dùng, ghi nhận Đã uống/Hiệu chỉnh, Idempotency retry/conflict, Lịch sử cursor & Tra kết quả Operation |
+| `HealMata_Flow_04_08_Health_And_Reminders.postman_collection.json` | **Flow 04 (`s14`, `s15`, `s29`, `s30`, `s31`) & Flow 08 (Reminders & Devices):** Check-in VI/EN giữ tiến độ, câu hỏi điều kiện `severity`, số đo nhập tay + revision, phân tích `analysis` 30 ngày, đồng bộ tùy chọn nhắc & đăng ký thiết bị |
 
 > [!TIP] **Cấu hình Collection Variables trong Postman (`HealMata_Auth_Contract`):**  
 > - **`baseUrl`**: `https://healthmata-api.onrender.com` *(hoặc `http://localhost:8080` khi chạy local — **KHÔNG** thêm `/api/v1` vào biến này)*.  
@@ -1095,3 +1096,122 @@ Dùng khi app mất mạng ngay lúc gửi lệnh tạo/sửa/dừng lịch ho�
 | `OPERATION_KEY_REUSED` | 409 | `Idempotency-Key` này đã từng được sử dụng trước đó nhưng với một payload nội dung khác. | Tạo một UUID mới cho `Idempotency-Key` và thử lại. |
 | `VALIDATION_FAILED` | 422 | Thiếu tên thuốc, sai định dạng ngày/giờ (`local_times`, `start_date`), `end_date < start_date`, hoặc `expected_version <= 0`. | Hiển thị thông báo chi tiết trong trường `error.message` cho người dùng sửa form. |
 | `INTERNAL_ERROR` | 500 | Lỗi xử lý cơ sở dữ liệu nội bộ. | Hiển thị: *"Hệ thống gián đoạn. Vui lòng thử lại sau giây lát."* |
+
+
+---
+
+# PHẦN 4: FLOW 04 (SỨC KHỎE & CHECK-IN) & FLOW 08 (NHẮC UỐNG & THIẾT BỊ)
+*(Đối chiếu Prototype Flow 04: `s14`, `s15`, `s15-question`, `s15-ai-review`, `s15-measure`, `s29`, `s29-edit`, `s30`, `s31` và Flow 08: Local-First Reminders + Device Sync)*
+
+Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu cầu header `Authorization: Bearer <access_token>`.
+
+## 1. Flow 04 — Phiên Check-in Sức khỏe AI (13 câu DB song ngữ `vi` / `en`, hỏi động 6–9 câu/phiên)
+- Ngân hàng câu hỏi `v1` lưu dưới PostgreSQL (`question_bank_versions` + `question_bank_questions` dạng `JSONB i18n`) gồm tổng **13 câu**, nhưng **KHÔNG hỏi hết 13 câu mỗi lượt**, mỗi phiên chỉ hỏi từ **6 đến tối đa 9 câu** chia 3 tầng:
+  1. **6 câu Core (luôn hỏi):** `feeling`, `sleepHours`, `sleepQuality`, `activityMinutes`, `stress`, `symptom`. Ngày bình thường khỏe mạnh (`symptom: "none"`, ngủ đủ, không stress) sẽ dừng ngay ở câu 6 (0ms, không gọi AI).
+  2. **1 câu Điều kiện bắt buộc:** `severity` (tự bật khi `symptom != "none"`, tự gỡ nếu user quay lại chọn `"none"`).
+  3. **6 câu Đào sâu thích ứng (chọn động tối đa 2 câu bởi Gemini AI):** `symptomOnset`, `symptomContext`, `sleepDisruption`, `stressSource`, `hydrationNutrition`, `activityBarrier`. Khi kết thúc nhóm neo và có ít nhất 1 câu thỏa điều kiện, Gemini (`gemini-flash-lite-latest`, prompt `checkin-selector-v1`) dựa trên đáp án hiện tại + tóm tắt 7 ngày gần nhất (Zero PII) để chọn **tối đa 2 câu** đắt giá nhất hoặc trả `"NONE"` để kết thúc sớm.
+- **Cách Frontend điều khiển vòng lặp hỏi đáp:** Frontend **không hardcode số câu**, chỉ cần render `data.next_question` sau mỗi lần `POST /answers` cho đến khi `data.ready_for_review === true` (hoặc `data.next_question === null`) thì chuyển sang màn `s15-ai-review`.
+- Client gửi `locale=vi` hoặc `locale=en` (query/body hoặc header `Accept-Language`). Đáp án lưu mã ổn định (`answer_code`), nên đổi ngôn ngữ giữa phiên qua `GET /check-ins/{sessionId}?locale=en` vẫn giữ nguyên tiến độ.
+- **Biến môi trường AI trên Backend:** `AI_PROVIDER=GEMINI` (hoặc `RULE`), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-flash-lite-latest`, `GEMINI_BASE_URL`. Nếu thiếu key hoặc Gemini lỗi/429/timeout > `3s`, hệ thống tự động fallback an toàn về rule-based (`selector_source: "RULE_FALLBACK"`).
+
+### 1.1. Tạo phiên Check-in mới (`s15` → `s15-question`)
+- **POST** `/api/v1/profiles/{profileId}/check-ins`
+- **Headers:** `Authorization`, `Idempotency-Key: <UUID>` *(khuyên dùng)*
+- **Body (tùy chọn):** `{ "locale": "vi" }`
+- **Response `201 Created` (`CHECKIN_SESSION_CREATED`):** Trả `session_id`, `version`, `total_active_questions`, `next_question` (chứa `question_id`, `prompt`, `options[]` với `code`, `numeric_value`, `label` theo đúng `locale`).
+
+### 1.2. Xem lại / Khôi phục nháp Check-in (`s15-question`, `s15-ai-review`)
+- **GET** `/api/v1/profiles/{profileId}/check-ins/{sessionId}?locale=vi`
+- **Response `200 OK` (`CHECKIN_SESSION_FOUND`):** Trả đầy đủ `answers[]` đã trả lời, `answered_count`, `ready_for_review`, và `next_question` tiếp theo theo `locale` mới nhất.
+
+### 1.3. Gửi hoặc sửa đáp án từng câu (`s15-question`)
+- **POST** `/api/v1/profiles/{profileId}/check-ins/{sessionId}/answers`
+- **Headers:** `Authorization`, `Idempotency-Key: <UUID>` *(khuyên dùng để retry khi mất mạng không bị `409 VERSION_CONFLICT`)*
+- **Body:**
+  ```json
+  {
+    "question_id": "symptom",
+    "answer_code": "headache",
+    "skipped": false,
+    "expected_version": 6,
+    "locale": "vi"
+  }
+  ```
+- **Lưu ý:**
+  - Nếu `skipped: true`, có thể bỏ trống `answer_code` và `numeric_value` (khác hoàn toàn với giá trị số `0` ở `activityMinutes`).
+  - Hỗ trợ quay lại sửa câu cũ bất kỳ trong cùng session; nếu sửa `symptom` thành `"none"` (hoặc skip), server tự xóa đáp án `severity` cũ nếu có.
+
+### 1.4. Xác nhận & Hoàn tất phiên Check-in (`s15-ai-review`)
+- **POST** `/api/v1/profiles/{profileId}/check-ins/{sessionId}/submit`
+- **Headers:** `Authorization`, `Idempotency-Key: <UUID>`
+- **Body:** `{ "expected_version": 7, "reported_at": "2026-12-15T20:45:00+07:00", "locale": "vi" }` (`reported_at` tùy chọn, mặc định `NOW()`, không vượt quá hiện tại + `5 phút`).
+- **Response `201 Created` (`CHECKIN_SUBMITTED`):**
+  - Nếu có ít nhất 1 câu trả lời hợp lệ → `status: "SUBMITTED"`, tạo `health_record_id`.
+  - Nếu bỏ qua toàn bộ → `status: "SKIPPED"`, `health_record_id: null` (không chèn vào nguồn thống kê `health_records`).
+
+---
+
+## 2. Flow 04 — Số đo Nhập tay, Lịch sử & Hiệu chỉnh (`s15-measure`, `s14`, `s29`, `s29-edit`)
+
+### 2.1. Tạo số đo nhập tay
+- **POST** `/api/v1/profiles/{profileId}/health-records`
+- **4 cặp `(metric_type, unit)` & ngưỡng hợp lệ:**
+  - `BLOOD_PRESSURE` (`mmHg`): `value_primary` (tâm thu `[50, 300]`), bắt buộc `value_secondary` (tâm trương `[30, 200]`), và **`value_primary > value_secondary`**.
+  - `HEART_RATE` (`bpm`): `value_primary` `[25, 250]`.
+  - `WEIGHT` (`kg`): `value_primary` `[1.0, 500.0]`.
+  - `TEMPERATURE` (`°C`): `value_primary` `[30.0, 45.0]`.
+- Sai đơn vị trả `422 INVALID_METRIC_UNIT`; thời điểm tương lai quá 5 phút trả `422 FUTURE_TIMESTAMP_NOT_ALLOWED`.
+
+### 2.2. Danh sách & Chi tiết kèm Revision
+- **GET** `/api/v1/profiles/{profileId}/health-records?record_type=MEASUREMENT&metric_type=BLOOD_PRESSURE&from=YYYY-MM-DD&to=YYYY-MM-DD&cursor=<opaque>&limit=20`
+- **GET** `/api/v1/profiles/{profileId}/health-records/{recordId}?locale=vi` → trả kèm `answers[]` (nếu là Check-in) hoặc `revisions[]` (lịch sử sửa số đo).
+
+### 2.3. Hiệu chỉnh số đo tay (bảo tồn Revision gốc — `s29-edit`)
+- **PATCH** `/api/v1/profiles/{profileId}/health-records/{recordId}`
+- **Body:** `{ "expected_version": 1, "value_primary": 118, "value_secondary": 78, "reason": "Đo lại sau nghỉ 5 phút" }`
+- Sai `expected_version` trả `409 VERSION_CONFLICT`.
+
+---
+
+## 3. Flow 04 — Phân tích & Dữ liệu Biểu đồ (`s30`, `s31`)
+- **GET** `/api/v1/profiles/{profileId}/analysis?period_days=30&end_date=YYYY-MM-DD&locale=vi`
+- **`period_days` hợp lệ:** `3`, `7`, `30`, `60`, `90` (mặc định `30`).
+- **Quy tắc dữ liệu chuẩn xác:**
+  - Dùng giá trị hợp lệ **mới nhất trong ngày** nếu 1 ngày check-in nhiều lần; ngày không có dữ liệu giữ `null` (không điền `0`).
+  - `tracking_score` đi kèm cờ `is_demo_metric: true` (thang điểm minh họa theo prototype).
+  - `period_comparison.eligible` chỉ là `true` khi **cả kỳ hiện tại lẫn kỳ trước đều có ≥ 3 ngày trả lời**.
+  - `measurement_series` trả sẵn dữ liệu chuỗi thời gian cho màn `s30` (Biểu đồ cơ bản).
+
+---
+
+## 4. Flow 08 — Cài đặt Nhắc uống & Đồng bộ Thiết bị (`Local-First`)
+- **GET** `/api/v1/profiles/{profileId}/reminder-preferences` → trả tùy chọn hiện hành (hoặc cấu hình mặc định `version: 0`, `is_default: true`, `lead_time_minutes: 10`, `snooze_minutes: 10`, `channels: ["LOCAL"]`).
+- **PUT** `/api/v1/profiles/{profileId}/reminder-preferences`:
+  ```json
+  {
+    "enabled": true,
+    "lead_time_minutes": 15,
+    "snooze_minutes": 10,
+    "quiet_hours_start": "22:30",
+    "quiet_hours_end": "06:30",
+    "channels": ["LOCAL", "PUSH"],
+    "expected_version": 0
+  }
+  ```
+- **PUT** `/api/v1/devices/{deviceId}` → đăng ký/cập nhật thiết bị (`platform`: `IOS|ANDROID|WEB`, `push_token`, `locale`: `vi|en`, `timezone`, `notifications_enabled`).
+- **DELETE** `/api/v1/devices/{deviceId}` → thu hồi đăng ký thiết bị khi đăng xuất hoặc tắt thông báo.
+
+
+---
+
+## 5. Bảng Mã Lỗi Chuẩn Hóa (Flow 04 & Flow 08)
+
+| Error Code | HTTP | Nguyên nhân | Hướng dẫn xử lý Frontend |
+| :--- | :---: | :--- | :--- |
+| `VALIDATION_FAILED` | 422 | Thiếu trường bắt buộc, sai `period_days`, `systolic <= diastolic`, câu hỏi chưa được kích hoạt | Hiển thị thông báo chi tiết trong `error.message` |
+| `INVALID_METRIC_UNIT` | 422 | Đơn vị không khớp `metric_type` (vd: `BLOOD_PRESSURE` phải dùng `mmHg`) | Khóa dropdown `unit` theo `metric_type` trên UI |
+| `FUTURE_TIMESTAMP_NOT_ALLOWED` | 422 | `reported_at` / `recorded_for_at` vượt quá hiện tại > `5 phút` | Báo user chọn lại thời điểm hợp lệ |
+| `VERSION_CONFLICT` | 409 | `expected_version` cũ hơn server (Check-in, Measurement, Reminder Preference) | Gọi lại `GET` để đồng bộ `version` mới nhất |
+| `SESSION_ALREADY_FINALIZED` | 409 | Gửi `answers` vào phiên check-in đã `SUBMITTED` hoặc `SKIPPED` | Chuyển sang xem chi tiết hoặc tạo phiên mới |
+| `OPERATION_KEY_REUSED` | 409 | Dùng lại `Idempotency-Key` cũ nhưng khác nội dung payload | Sinh UUID mới cho `Idempotency-Key` |
+| `ACCESS_DENIED` / `RESOURCE_NOT_FOUND` | 403 / 404 | Không có quyền truy cập `profileId` hoặc bản ghi không tồn tại | Quay lại màn chọn hồ sơ `s03`/`s05` |

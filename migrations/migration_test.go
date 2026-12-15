@@ -46,6 +46,10 @@ var expectedFiles = []string{
 	"000009_add_email_verified_at_to_users.down.sql",
 	"000010_create_dose_events_table.up.sql",
 	"000010_create_dose_events_table.down.sql",
+	"000011_create_health_tables.up.sql",
+	"000011_create_health_tables.down.sql",
+	"000012_create_reminder_tables.up.sql",
+	"000012_create_reminder_tables.down.sql",
 }
 
 var expectedTables = []string{
@@ -60,6 +64,14 @@ var expectedTables = []string{
 	"dose_occurrences",
 	"operations",
 	"dose_events",
+	"question_bank_versions",
+	"question_bank_questions",
+	"health_checkin_sessions",
+	"health_checkin_answers",
+	"health_records",
+	"health_record_revisions",
+	"reminder_preferences",
+	"device_registrations",
 }
 
 var expectedIndexes = []string{
@@ -80,6 +92,14 @@ var expectedIndexes = []string{
 	"idx_operations_actor_id",
 	"idx_dose_events_occurrence_recorded",
 	"idx_dose_events_profile_recorded",
+	"idx_question_bank_questions_version_order",
+	"idx_health_checkin_sessions_profile_created",
+	"idx_health_checkin_answers_session",
+	"idx_health_records_profile_recorded",
+	"idx_health_records_profile_type_recorded",
+	"idx_health_record_revisions_record",
+	"idx_reminder_preferences_account_profile",
+	"idx_device_registrations_account_active",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.

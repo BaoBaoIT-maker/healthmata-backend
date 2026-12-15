@@ -12,8 +12,12 @@ import (
 	authmw "healthmata/internal/auth/middleware"
 	authrepo "healthmata/internal/auth/repository"
 	"healthmata/internal/config"
+	"healthmata/internal/health"
 	"healthmata/internal/medication"
 	"healthmata/internal/profile"
+	"healthmata/internal/reminder"
+	"healthmata/pkg/authz"
+	"healthmata/pkg/gemini"
 	"healthmata/pkg/middleware"
 )
 
@@ -61,6 +65,10 @@ func main() {
 		authHandler := auth.InitModule(apiGroup, db, cfg)
 		profile.InitModule(apiGroup, db, authMW)
 		medication.InitModule(apiGroup, db, authMW)
+		profileAuthz := authz.NewSQLProfileAuthorizer(db)
+		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
+		health.InitModule(apiGroup, db, authMW, profileAuthz, geminiClient, cfg.Gemini.Provider)
+		reminder.InitModule(apiGroup, db, authMW, profileAuthz)
 
 		// Root domain health check reusing authHandler.Health (Option B)
 		router.GET(RootRoute, authHandler.Health)

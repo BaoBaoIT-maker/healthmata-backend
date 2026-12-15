@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -26,6 +27,11 @@ const (
 	EnvSMTPUsername  = "SMTP_USERNAME"
 	EnvSMTPPassword  = "SMTP_PASSWORD"
 
+	EnvAIProvider    = "AI_PROVIDER"
+	EnvGeminiAPIKey  = "GEMINI_API_KEY"
+	EnvGeminiModel   = "GEMINI_MODEL"
+	EnvGeminiBaseURL = "GEMINI_BASE_URL"
+
 	DefaultPort          = "8080"
 	DefaultAPIPrefix     = "/api/v1"
 	DefaultJWTAccessExp  = 15 * time.Minute
@@ -34,6 +40,10 @@ const (
 	DefaultSMTPPort     = "587"
 	DefaultMailFromName = "HealMata"
 	DefaultBrevoAPIURL  = "https://api.brevo.com/v3/smtp/email"
+	AIProviderGemini     = "GEMINI"
+	AIProviderRule       = "RULE"
+	DefaultGeminiModel   = "gemini-flash-lite-latest"
+	DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 	DefaultOTPLength     = 6
 	DefaultOTPExpiry     = 10 * time.Minute
 	DefaultOTPMaxAttempts = 5
@@ -88,6 +98,18 @@ const (
 	RateLimitProfileWriteRequests = 20
 	RateLimitProfileWriteWindow   = 1 * time.Minute
 
+	RateLimitHealthReadRequests = 60
+	RateLimitHealthReadWindow   = 1 * time.Minute
+
+	RateLimitHealthWriteRequests = 20
+	RateLimitHealthWriteWindow   = 1 * time.Minute
+
+	RateLimitReminderReadRequests = 60
+	RateLimitReminderReadWindow   = 1 * time.Minute
+
+	RateLimitReminderWriteRequests = 20
+	RateLimitReminderWriteWindow   = 1 * time.Minute
+
 	// Flow 03 dose event & history bounds (zero hard-coded magic numbers in medication service)
 	DoseMaxFutureClockSkew     = 5 * time.Minute
 	DoseEarlyConfirmWindow     = 2 * time.Hour
@@ -97,7 +119,54 @@ const (
 	MaxDoseHistoryLimit        = 100
 	DefaultDoseHistoryDays     = 30
 	MaxDoseHistoryRangeDays    = 90
+
+	// Flow 04 health check-in, manual measurements & analysis bounds
+	HealthMaxFutureClockSkew    = 5 * time.Minute
+	HealthMaxNoteRunes          = 500
+	HealthMaxReasonRunes        = 255
+	DefaultHealthHistoryLimit   = 20
+	MaxHealthHistoryLimit       = 100
+	DefaultAnalysisPeriodDays    = 30
+	MinComparisonDays            = 3
+	ActivityTargetMinutes        = 30.0
+	HighStressThreshold          = 4.0
+	LikertMinScore               = 1.0
+	LikertMaxScore               = 5.0
+	ScoreScaleStep               = 25.0
+	TrackingScoreTotalComponents = 4
+	RecentContextWindowDays      = 7
+	DefaultMaxQuestionsPerSession = 9
+	DefaultMaxAIFollowups         = 2
+	GeminiSelectorTimeout        = 3 * time.Second
+	GeminiSelectorTemperature    = 0.1
+	GeminiSelectorMaxTokens      = 128
+	MaxIdempotencyKeyLength      = 64
+	BloodPressureSystolicMin    = 50.0
+	BloodPressureSystolicMax    = 300.0
+	BloodPressureDiastolicMin   = 30.0
+	BloodPressureDiastolicMax   = 200.0
+	HeartRateMinBPM             = 25.0
+	HeartRateMaxBPM             = 250.0
+	WeightMinKG                 = 1.0
+	WeightMaxKG                 = 500.0
+	TemperatureMinCelsius       = 30.0
+	TemperatureMaxCelsius       = 45.0
+
+	// Flow 08 reminder preferences & device registration bounds
+	DefaultReminderLeadTimeMinutes = 10
+	MinReminderLeadTimeMinutes     = 0
+	MaxReminderLeadTimeMinutes     = 120
+	DefaultReminderSnoozeMinutes   = 10
+	MinReminderSnoozeMinutes       = 1
+	MaxReminderSnoozeMinutes       = 60
+	MaxDeviceIDLength              = 128
+	MaxPushTokenLength             = 1024
 )
+
+// AllowedAnalysisPeriodDays returns the supported Flow 04/12 report/analysis periods in days.
+func AllowedAnalysisPeriodDays() []int {
+	return []int{3, 7, 30, 60, 90}
+}
 
 // RateLimitRule defines threshold parameters for a single route rate-limit bucket.
 type RateLimitRule struct {
@@ -128,6 +197,10 @@ type SecurityPolicy struct {
 	MedicationWrite     RateLimitRule
 	ProfileRead         RateLimitRule
 	ProfileWrite        RateLimitRule
+	HealthRead          RateLimitRule
+	HealthWrite         RateLimitRule
+	ReminderRead        RateLimitRule
+	ReminderWrite       RateLimitRule
 }
 
 // DefaultSecurityPolicy returns the canonical code-defined security configuration for HealMata.
@@ -153,6 +226,10 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		MedicationWrite:     RateLimitRule{MaxRequests: RateLimitMedicationWriteRequests, Window: RateLimitMedicationWriteWindow},
 		ProfileRead:         RateLimitRule{MaxRequests: RateLimitProfileReadRequests, Window: RateLimitProfileReadWindow},
 		ProfileWrite:        RateLimitRule{MaxRequests: RateLimitProfileWriteRequests, Window: RateLimitProfileWriteWindow},
+		HealthRead:          RateLimitRule{MaxRequests: RateLimitHealthReadRequests, Window: RateLimitHealthReadWindow},
+		HealthWrite:         RateLimitRule{MaxRequests: RateLimitHealthWriteRequests, Window: RateLimitHealthWriteWindow},
+		ReminderRead:        RateLimitRule{MaxRequests: RateLimitReminderReadRequests, Window: RateLimitReminderReadWindow},
+		ReminderWrite:       RateLimitRule{MaxRequests: RateLimitReminderWriteRequests, Window: RateLimitReminderWriteWindow},
 	}
 }
 
@@ -168,7 +245,16 @@ type MailConfig struct {
 	FromName  string
 }
 
-// Config holds server, API, database, OAuth, and mail configuration loaded from environment variables.
+// GeminiConfig holds AI provider selection, Gemini REST API credentials, and model settings.
+type GeminiConfig struct {
+	Provider string
+	APIKey   string
+	Model    string
+	BaseURL  string
+	Timeout  time.Duration
+}
+
+// Config holds server, API, database, OAuth, mail, and AI configuration loaded from environment variables.
 type Config struct {
 	Port             string
 	APIPrefix        string
@@ -178,6 +264,7 @@ type Config struct {
 	JWTAccessExpiry  time.Duration
 	JWTRefreshExpiry time.Duration
 	Mail             MailConfig
+	Gemini           GeminiConfig
 }
 
 // Load populates environment variables from .env (if present) and returns Config.
@@ -225,6 +312,18 @@ func Load() Config {
 	if mailAPIURL == "" {
 		mailAPIURL = DefaultBrevoAPIURL
 	}
+	aiProvider := strings.ToUpper(strings.TrimSpace(os.Getenv(EnvAIProvider)))
+	if aiProvider == "" {
+		aiProvider = AIProviderGemini
+	}
+	geminiModel := os.Getenv(EnvGeminiModel)
+	if geminiModel == "" {
+		geminiModel = DefaultGeminiModel
+	}
+	geminiBaseURL := os.Getenv(EnvGeminiBaseURL)
+	if geminiBaseURL == "" {
+		geminiBaseURL = DefaultGeminiBaseURL
+	}
 
 	return Config{
 		Port:             port,
@@ -243,6 +342,13 @@ func Load() Config {
 			Password:  os.Getenv(EnvSMTPPassword),
 			FromEmail: os.Getenv(EnvMailFromEmail),
 			FromName:  fromName,
+		},
+		Gemini: GeminiConfig{
+			Provider: aiProvider,
+			APIKey:   os.Getenv(EnvGeminiAPIKey),
+			Model:    geminiModel,
+			BaseURL:  geminiBaseURL,
+			Timeout:  GeminiSelectorTimeout,
 		},
 	}
 }

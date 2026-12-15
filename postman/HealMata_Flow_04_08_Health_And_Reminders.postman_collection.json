@@ -1,0 +1,626 @@
+{
+	"info": {
+		"_postman_id": "f408c112-4a9b-4f08-9e12-8b7e5f6a1d04",
+		"name": "HealMata - Flow 04 (Health & AI Check-in) & Flow 08 (Reminders & Devices)",
+		"description": "Comprehensive test suite for Phase 2: Flow 04 AI Check-in (VI/EN switch, idempotency replay, conditional severity, Gemini adaptive follow-ups, revert/prune, all-skipped, operation lookup), Manual Measurements (unit/BP/future validation, immutable revisions, cursor pagination, 30d analysis), and Flow 08 Reminder Preferences + Device Sync.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{ "key": "baseUrl", "value": "http://localhost:8080", "type": "string" },
+		{ "key": "apiPrefix", "value": "/api/v1", "type": "string" },
+		{ "key": "accessToken", "value": "", "type": "string" },
+		{ "key": "profileId", "value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "type": "string" },
+		{ "key": "sessionId", "value": "", "type": "string" },
+		{ "key": "sessionVersion", "value": "1", "type": "string" },
+		{ "key": "answerReplayKey", "value": "", "type": "string" },
+		{ "key": "answerReplayVersion", "value": "1", "type": "string" },
+		{ "key": "adaptiveQuestionId", "value": "", "type": "string" },
+		{ "key": "adaptiveOptionCode", "value": "", "type": "string" },
+		{ "key": "readyForReview", "value": "false", "type": "string" },
+		{ "key": "checkinRecordId", "value": "", "type": "string" },
+		{ "key": "operationId", "value": "", "type": "string" },
+		{ "key": "revertSessionId", "value": "", "type": "string" },
+		{ "key": "revertVersion", "value": "1", "type": "string" },
+		{ "key": "skipSessionId", "value": "", "type": "string" },
+		{ "key": "skipVersion", "value": "1", "type": "string" },
+		{ "key": "measurementKey", "value": "", "type": "string" },
+		{ "key": "measurementId", "value": "", "type": "string" },
+		{ "key": "measurementVersion", "value": "1", "type": "string" },
+		{ "key": "prefVersion", "value": "0", "type": "string" },
+		{ "key": "deviceId", "value": "postman-device-001", "type": "string" }
+	],
+	"item": [
+		{
+			"name": "00. Auth - Sign In Email (Auto-save Token)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Content-Type", "value": "application/json" }],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"email\": \"test@example.com\",\n  \"password\": \"CorrectPassword123!\",\n  \"platform\": \"ios\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["auth", "sign-in", "email"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"var res = pm.response.json();",
+							"if (res.data && res.data.session && res.data.session.access_token) {",
+							"  pm.collectionVariables.set('accessToken', res.data.session.access_token);",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "01. Check-in - Create Session (EN)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"locale\": \"en\"\n}" },
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "check-ins"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 201 Created', function () { pm.response.to.have.status(201); });",
+							"var res = pm.response.json();",
+							"pm.expect(res.data.locale).to.eql('en');",
+							"pm.expect(res.data.total_active_questions).to.eql(6);",
+							"pm.expect(res.data.next_question.question_id).to.eql('feeling');",
+							"pm.collectionVariables.set('sessionId', res.data.session_id);",
+							"pm.collectionVariables.set('sessionVersion', String(res.data.version));",
+							"pm.collectionVariables.set('answerReplayKey', pm.variables.replaceIn('{{$guid}}'));",
+							"pm.collectionVariables.set('answerReplayVersion', String(res.data.version));"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "02a. Check-in - Answer feeling = 2 (EN, Save Idempotency-Key)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{answerReplayKey}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"question_id\": \"feeling\",\n  \"answer_code\": \"2\",\n  \"expected_version\": {{answerReplayVersion}},\n  \"locale\": \"en\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"var res = pm.response.json();",
+							"pm.expect(res.data.next_question.question_id).to.eql('sleepHours');",
+							"pm.collectionVariables.set('sessionVersion', String(res.data.version));"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "02b. Check-in - Retry Same Idempotency-Key (No 409 Conflict)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{answerReplayKey}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"question_id\": \"feeling\",\n  \"answer_code\": \"2\",\n  \"expected_version\": {{answerReplayVersion}},\n  \"locale\": \"en\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Idempotent replay returns 200 OK', function () { pm.response.to.have.status(200); });",
+							"pm.expect(String(pm.response.json().data.version)).to.eql(pm.collectionVariables.get('sessionVersion'));"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "03. Check-in - Resume Draft & Switch Locale to VI",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": {
+					"raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}?locale=vi",
+					"host": ["{{baseUrl}}{{apiPrefix}}"],
+					"path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}"],
+					"query": [{ "key": "locale", "value": "vi" }]
+				}
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', function () { pm.response.to.have.status(200); });",
+							"var res = pm.response.json();",
+							"pm.expect(res.data.locale).to.eql('vi');",
+							"pm.expect(res.data.answered_count).to.eql(1);",
+							"pm.expect(res.data.next_question.question_id).to.eql('sleepHours');"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "04a. Check-in - Answer sleepHours = 4",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"sleepHours\",\n  \"answer_code\": \"4\",\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.collectionVariables.set('sessionVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "04b. Check-in - Answer sleepQuality = 2",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"sleepQuality\",\n  \"answer_code\": \"2\",\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.collectionVariables.set('sessionVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "04c. Check-in - Answer activityMinutes = 0 (Zero != Skipped)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"activityMinutes\",\n  \"numeric_value\": 0,\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.collectionVariables.set('sessionVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "04d. Check-in - Answer stress = 5",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"stress\",\n  \"answer_code\": \"5\",\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.collectionVariables.set('sessionVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "04e. Check-in - Answer symptom = headache (Triggers severity)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"symptom\",\n  \"answer_code\": \"headache\",\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); var d = pm.response.json().data; pm.expect(d.next_question.question_id).to.eql('severity'); pm.collectionVariables.set('sessionVersion', String(d.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "04f. Check-in - Answer severity = 4 (Triggers Gemini Adaptive Selection)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"severity\",\n  \"answer_code\": \"4\",\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"] }
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+							"var d = pm.response.json().data;",
+							"pm.expect(['GEMINI', 'RULE_FALLBACK', 'RULE']).to.include(d.selector_source);",
+							"pm.collectionVariables.set('sessionVersion', String(d.version));",
+							"pm.collectionVariables.set('readyForReview', String(d.ready_for_review));",
+							"if (d.next_question) {",
+							"  pm.collectionVariables.set('adaptiveQuestionId', d.next_question.question_id);",
+							"  pm.collectionVariables.set('adaptiveOptionCode', d.next_question.options[0].code);",
+							"} else {",
+							"  postman.setNextRequest('05a. Check-in - Submit Check-in (201 Created + Save OperationID)');",
+							"}"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "04g. Check-in - Answer Adaptive Question (If Selected)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"question_id\": \"{{adaptiveQuestionId}}\",\n  \"answer_code\": \"{{adaptiveOptionCode}}\",\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}"
+				},
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "answers"] }
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+							"var d = pm.response.json().data;",
+							"pm.collectionVariables.set('sessionVersion', String(d.version));",
+							"pm.expect(d.total_active_questions).to.be.at.most(9);"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "05a. Check-in - Submit Check-in (201 Created + Save OperationID)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": {{sessionVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{sessionId}}/submit", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{sessionId}}", "submit"] }
+			},
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 201 Created', () => pm.response.to.have.status(201));",
+							"var d = pm.response.json().data;",
+							"pm.expect(d.status).to.eql('SUBMITTED');",
+							"pm.expect(d.health_record_id).to.be.a('string');",
+							"pm.collectionVariables.set('checkinRecordId', d.health_record_id);",
+							"pm.collectionVariables.set('operationId', d.operation_id);"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "05b. Flow 09 - Lookup Submit Operation (200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/operations/{{operationId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["operations", "{{operationId}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('Operation lookup 200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.operation_status).to.eql('SUCCEEDED');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "06a. Edge Case - Create Session to Test Revert & Stale Version",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins?locale=vi", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins"], "query": [{ "key": "locale", "value": "vi" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('201', () => pm.response.to.have.status(201)); pm.collectionVariables.set('revertSessionId', pm.response.json().data.session_id); pm.collectionVariables.set('revertVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "06b. Edge Case - Set symptom = headache",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"symptom\",\n  \"answer_code\": \"headache\",\n  \"expected_version\": {{revertVersion}}\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{revertSessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{revertSessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200', () => pm.response.to.have.status(200)); pm.collectionVariables.set('revertVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "06c. Edge Case - Answer severity = 3",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"severity\",\n  \"answer_code\": \"3\",\n  \"expected_version\": {{revertVersion}}\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{revertSessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{revertSessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200', () => pm.response.to.have.status(200)); pm.collectionVariables.set('revertVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "06d. Edge Case - Revert symptom = none (Prunes severity)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"symptom\",\n  \"answer_code\": \"none\",\n  \"expected_version\": {{revertVersion}}\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{revertSessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{revertSessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200', () => pm.response.to.have.status(200)); var d = pm.response.json().data; pm.expect(d.total_active_questions).to.eql(6); pm.collectionVariables.set('revertVersion', String(d.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "06e. Edge Case - Stale Version Rejected (409 VERSION_CONFLICT)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"question_id\": \"feeling\",\n  \"answer_code\": \"4\",\n  \"expected_version\": 1\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{revertSessionId}}/answers", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{revertSessionId}}", "answers"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('409 Conflict', () => pm.response.to.have.status(409)); pm.expect(pm.response.json().error.code).to.eql('VERSION_CONFLICT');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "07a. Edge Case - Create All-Skipped Session",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('201', () => pm.response.to.have.status(201)); pm.collectionVariables.set('skipSessionId', pm.response.json().data.session_id); pm.collectionVariables.set('skipVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "07b. Edge Case - Submit Empty/Skipped Session -> Status SKIPPED (No HealthRecord)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": {{skipVersion}}\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{skipSessionId}}/submit", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{skipSessionId}}", "submit"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('201', () => pm.response.to.have.status(201)); var d = pm.response.json().data; pm.expect(d.status).to.eql('SKIPPED'); pm.expect(d.health_record_id).to.eql(null);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "08a. Measurement - Create Blood Pressure (201 + Save Key)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{measurementKey}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"metric_type\": \"BLOOD_PRESSURE\",\n  \"value_primary\": 120,\n  \"value_secondary\": 80,\n  \"unit\": \"mmHg\",\n  \"note\": \"Morning resting reading\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records"] }
+			},
+			"event": [
+				{
+					"listen": "prerequest",
+					"script": { "exec": ["if (!pm.collectionVariables.get('measurementKey')) { pm.collectionVariables.set('measurementKey', pm.variables.replaceIn('{{$guid}}')); }"], "type": "text/javascript" }
+				},
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"pm.test('Status is 201 Created', () => pm.response.to.have.status(201));",
+							"var d = pm.response.json().data;",
+							"pm.collectionVariables.set('measurementId', d.id);",
+							"pm.collectionVariables.set('measurementVersion', String(d.version));"
+						],
+						"type": "text/javascript"
+					}
+				}
+			]
+		},
+		{
+			"name": "08b. Measurement - Idempotency Key Reused with Different Payload (409)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{measurementKey}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"metric_type\": \"HEART_RATE\",\n  \"value_primary\": 72,\n  \"unit\": \"bpm\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('409 Conflict', () => pm.response.to.have.status(409)); pm.expect(pm.response.json().error.code).to.eql('OPERATION_KEY_REUSED');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "08c. Measurement - Invalid Unit Rejected (422 INVALID_METRIC_UNIT)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"metric_type\": \"BLOOD_PRESSURE\",\n  \"value_primary\": 120,\n  \"value_secondary\": 80,\n  \"unit\": \"bpm\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('422', () => pm.response.to.have.status(422)); pm.expect(pm.response.json().error.code).to.eql('INVALID_METRIC_UNIT');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "08d. Measurement - Systolic <= Diastolic Rejected (422)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"metric_type\": \"BLOOD_PRESSURE\",\n  \"value_primary\": 75,\n  \"value_secondary\": 80,\n  \"unit\": \"mmHg\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('422', () => pm.response.to.have.status(422)); pm.expect(pm.response.json().error.code).to.eql('VALIDATION_FAILED');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "08e. Measurement - Future Timestamp Rejected (422)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"metric_type\": \"HEART_RATE\",\n  \"value_primary\": 75,\n  \"unit\": \"bpm\",\n  \"recorded_for_at\": \"2099-01-01T00:00:00Z\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('422', () => pm.response.to.have.status(422)); pm.expect(pm.response.json().error.code).to.eql('FUTURE_TIMESTAMP_NOT_ALLOWED');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "09a. Measurement - Amend Blood Pressure (Creates Immutable Revision)",
+			"request": {
+				"method": "PATCH",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": {{measurementVersion}},\n  \"value_primary\": 118,\n  \"value_secondary\": 78,\n  \"reason\": \"Re-measured after 5m rest\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records/{{measurementId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records", "{{measurementId}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.version).to.eql(2);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "09b. Measurement - Amend Stale Version (409 VERSION_CONFLICT)",
+			"request": {
+				"method": "PATCH",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": 1,\n  \"value_primary\": 116\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records/{{measurementId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records", "{{measurementId}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('409 Conflict', () => pm.response.to.have.status(409)); pm.expect(pm.response.json().error.code).to.eql('VERSION_CONFLICT');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10a. Detail - Get Measurement Detail & Revisions (s29)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records/{{measurementId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records", "{{measurementId}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.revisions).to.be.an('array').with.lengthOf(1);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10b. Detail - Get Check-in Record Detail in EN (s29)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records/{{checkinRecordId}}?locale=en", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records", "{{checkinRecordId}}"], "query": [{ "key": "locale", "value": "en" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.answers).to.be.an('array').that.is.not.empty;"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10c. History - List Health Records (Cursor Pagination)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/health-records?limit=2", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "health-records"], "query": [{ "key": "limit", "value": "2" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.items).to.be.an('array');"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11a. Analysis - Get 30d Analysis (s30/s31)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/analysis?period_days=30&locale=vi", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "analysis"], "query": [{ "key": "period_days", "value": "30" }, { "key": "locale", "value": "vi" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); var d = pm.response.json().data; pm.expect(d.daily_series).to.be.an('array').with.lengthOf(30); pm.expect(d.tracking_score.is_demo_metric).to.eql(true);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11b. Analysis - Invalid period_days = 10 Rejected (422)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/analysis?period_days=10", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "analysis"], "query": [{ "key": "period_days", "value": "10" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('422', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "12a. Flow 08 - Get Reminder Preferences",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reminder-preferences", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reminder-preferences"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.collectionVariables.set('prefVersion', String(pm.response.json().data.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "12b. Flow 08 - Invalid Quiet Hours Rejected (422)",
+			"request": {
+				"method": "PUT",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"enabled\": true,\n  \"lead_time_minutes\": 15,\n  \"snooze_minutes\": 10,\n  \"quiet_hours_start\": \"22:30\",\n  \"expected_version\": {{prefVersion}}\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reminder-preferences", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reminder-preferences"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('422', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "12c. Flow 08 - Update Reminder Preferences (200 OK)",
+			"request": {
+				"method": "PUT",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"enabled\": true,\n  \"lead_time_minutes\": 15,\n  \"snooze_minutes\": 10,\n  \"quiet_hours_start\": \"22:30\",\n  \"quiet_hours_end\": \"06:30\",\n  \"channels\": [\"LOCAL\", \"PUSH\"],\n  \"expected_version\": {{prefVersion}}\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reminder-preferences", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reminder-preferences"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); var d = pm.response.json().data; pm.expect(d.lead_time_minutes).to.eql(15); pm.collectionVariables.set('prefVersion', String(d.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "12d. Flow 08 - Stale Preference Version Rejected (409)",
+			"request": {
+				"method": "PUT",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"enabled\": false,\n  \"lead_time_minutes\": 10,\n  \"snooze_minutes\": 5,\n  \"expected_version\": 0\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reminder-preferences", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reminder-preferences"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('409 Conflict', () => pm.response.to.have.status(409));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "13a. Flow 08 - Upsert Device Registration (200 OK)",
+			"request": {
+				"method": "PUT",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"platform\": \"ANDROID\",\n  \"push_token\": \"demo-fcm-token-xyz\",\n  \"locale\": \"vi\",\n  \"timezone\": \"Asia/Ho_Chi_Minh\",\n  \"notifications_enabled\": true\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/devices/{{deviceId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["devices", "{{deviceId}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.has_push_token).to.eql(true);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "13b. Flow 08 - Revoke Device Registration (200 OK)",
+			"request": {
+				"method": "DELETE",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/devices/{{deviceId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["devices", "{{deviceId}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.revoked).to.eql(true);"], "type": "text/javascript" } }]
+		}
+	]
+}
