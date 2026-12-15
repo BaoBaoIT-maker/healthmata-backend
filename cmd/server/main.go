@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
+	"os/signal"
+	"syscall"
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -16,6 +20,7 @@ import (
 	"healthmata/internal/medication"
 	"healthmata/internal/profile"
 	"healthmata/internal/reminder"
+	"healthmata/internal/report"
 	"healthmata/pkg/authz"
 	"healthmata/pkg/gemini"
 	"healthmata/pkg/middleware"
@@ -60,6 +65,7 @@ func main() {
 	router.Use(middleware.MaxBodySize(sec.MaxRequestBodyBytes))
 
 	// Mount all API routes under the single configured prefix (e.g. /api/v1)
+	var reportWorker *report.BoundedWorker
 	if cfg.APIPrefix != "" {
 		apiGroup := router.Group(cfg.APIPrefix)
 		authHandler := auth.InitModule(apiGroup, db, cfg)
@@ -67,8 +73,9 @@ func main() {
 		medication.InitModule(apiGroup, db, authMW)
 		profileAuthz := authz.NewSQLProfileAuthorizer(db)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
-		health.InitModule(apiGroup, db, authMW, profileAuthz, geminiClient, cfg.Gemini.Provider)
+		healthSvc, healthRepo := health.InitModule(apiGroup, db, authMW, profileAuthz, geminiClient, cfg.Gemini.Provider)
 		reminder.InitModule(apiGroup, db, authMW, profileAuthz)
+		reportWorker = report.InitModule(apiGroup, db, authMW, profileAuthz, healthSvc, healthRepo, geminiClient, cfg.Gemini.Provider)
 
 		// Root domain health check reusing authHandler.Health (Option B)
 		router.GET(RootRoute, authHandler.Health)
@@ -85,8 +92,26 @@ func main() {
 		IdleTimeout:       sec.IdleTimeout,
 	}
 
-	log.Printf("Starting HealthMata API server on %s (prefix: %s, mode: %s)", addr, cfg.APIPrefix, gin.Mode())
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("server failed to start: %v", err)
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("Starting HealthMata API server on %s (prefix: %s, mode: %s)", addr, cfg.APIPrefix, gin.Mode())
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server failed to start: %v", err)
+		}
+	}()
+
+	<-sigCtx.Done()
+	log.Println("Shutdown signal received; draining HTTP connections and report workers...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), config.ServerShutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("HTTP server shutdown error: %v", err)
+	}
+	if err := reportWorker.Shutdown(shutdownCtx); err != nil {
+		log.Printf("report worker shutdown error: %v", err)
 	}
 }

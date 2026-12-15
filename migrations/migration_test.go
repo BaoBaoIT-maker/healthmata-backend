@@ -50,6 +50,8 @@ var expectedFiles = []string{
 	"000011_create_health_tables.down.sql",
 	"000012_create_reminder_tables.up.sql",
 	"000012_create_reminder_tables.down.sql",
+	"000013_create_report_tables.up.sql",
+	"000013_create_report_tables.down.sql",
 }
 
 var expectedTables = []string{
@@ -72,6 +74,8 @@ var expectedTables = []string{
 	"health_record_revisions",
 	"reminder_preferences",
 	"device_registrations",
+	"report_jobs",
+	"ai_report_generations",
 }
 
 var expectedIndexes = []string{
@@ -100,6 +104,9 @@ var expectedIndexes = []string{
 	"idx_health_record_revisions_record",
 	"idx_reminder_preferences_account_profile",
 	"idx_device_registrations_account_active",
+	"idx_report_jobs_profile_created",
+	"idx_report_jobs_status_updated",
+	"idx_ai_report_generations_report",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.

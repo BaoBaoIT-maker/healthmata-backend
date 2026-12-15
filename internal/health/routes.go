@@ -51,7 +51,7 @@ func RegisterRoutesWithLimiters(router gin.IRouter, h *Handler, authMW, readLimi
 }
 
 // InitModule wires the Flow 04 health repository, configured question selector (GEMINI or RULE), service, and HTTP handlers.
-func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc, author authz.ProfileAuthorizer, geminiClient gemini.Client, aiProvider string) {
+func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc, author authz.ProfileAuthorizer, geminiClient gemini.Client, aiProvider string) (Service, Repository) {
 	repo := NewRepository(db)
 	var selector catalog.QuestionSelector
 	if strings.EqualFold(strings.TrimSpace(aiProvider), config.AIProviderRule) {
@@ -80,4 +80,5 @@ func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc, author a
 	})
 
 	RegisterRoutesWithLimiters(router, h, authMW, readLimiter, writeLimiter)
+	return svc, repo
 }

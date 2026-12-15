@@ -110,6 +110,12 @@ const (
 	RateLimitReminderWriteRequests = 20
 	RateLimitReminderWriteWindow   = 1 * time.Minute
 
+	RateLimitReportReadRequests = 60
+	RateLimitReportReadWindow   = 1 * time.Minute
+
+	RateLimitReportWriteRequests = 10
+	RateLimitReportWriteWindow   = 1 * time.Minute
+
 	// Flow 03 dose event & history bounds (zero hard-coded magic numbers in medication service)
 	DoseMaxFutureClockSkew     = 5 * time.Minute
 	DoseEarlyConfirmWindow     = 2 * time.Hour
@@ -161,6 +167,22 @@ const (
 	MaxReminderSnoozeMinutes       = 60
 	MaxDeviceIDLength              = 128
 	MaxPushTokenLength             = 1024
+
+	// Flow 12 AI report generation, worker, and validation bounds
+	GeminiReportTimeout           = 20 * time.Second
+	GeminiReportTemperature       = 0.1
+	GeminiReportMaxTokens         = 2048
+	ReportWorkerMaxConcurrency    = 2
+	ReportWorkerMaxGeminiAttempts = 2
+	ReportWorkerJobTimeoutPadding = 10 * time.Second
+	ReportRecoveryBatchLimit      = 20
+	ReportStartupRecoveryTimeout  = 5 * time.Second
+	ReportOnDemandTimeout         = 20 * time.Second
+	ReportStaleJobTimeout         = 60 * time.Second
+	DefaultReportHistoryLimit     = 20
+	MaxReportHistoryLimit         = 50
+	ReportMetricMatchTolerance    = 0.15
+	ServerShutdownTimeout         = 10 * time.Second
 )
 
 // AllowedAnalysisPeriodDays returns the supported Flow 04/12 report/analysis periods in days.
@@ -201,6 +223,8 @@ type SecurityPolicy struct {
 	HealthWrite         RateLimitRule
 	ReminderRead        RateLimitRule
 	ReminderWrite       RateLimitRule
+	ReportRead          RateLimitRule
+	ReportWrite         RateLimitRule
 }
 
 // DefaultSecurityPolicy returns the canonical code-defined security configuration for HealMata.
@@ -230,6 +254,8 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		HealthWrite:         RateLimitRule{MaxRequests: RateLimitHealthWriteRequests, Window: RateLimitHealthWriteWindow},
 		ReminderRead:        RateLimitRule{MaxRequests: RateLimitReminderReadRequests, Window: RateLimitReminderReadWindow},
 		ReminderWrite:       RateLimitRule{MaxRequests: RateLimitReminderWriteRequests, Window: RateLimitReminderWriteWindow},
+		ReportRead:          RateLimitRule{MaxRequests: RateLimitReportReadRequests, Window: RateLimitReportReadWindow},
+		ReportWrite:         RateLimitRule{MaxRequests: RateLimitReportWriteRequests, Window: RateLimitReportWriteWindow},
 	}
 }
 

@@ -1,0 +1,89 @@
+{
+	"info": {
+		"_postman_id": "f12a0001-4a9b-4f12-9e12-8b7e5f6a1d12",
+		"name": "HealMata - Flow 12 (AI Reports & File Export)",
+		"description": "End-to-end Postman suite for Phase 3 / Flow 12: POST /reports (202 Accepted + Idempotency + Validation), GET /reports (cursor list), GET /reports/{reportId} (polling & VI/EN localized narrative), POST /reports/{reportId}/retry, and GET /reports/{reportId}/file (printable A4 HTML for mobile PDF).",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{ "key": "baseUrl", "value": "http://localhost:8080", "type": "string" },
+		{ "key": "apiPrefix", "value": "/api/v1", "type": "string" },
+		{ "key": "accessToken", "value": "", "type": "string" },
+		{ "key": "profileId", "value": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "type": "string" },
+		{ "key": "reportId", "value": "", "type": "string" },
+		{ "key": "operationId", "value": "", "type": "string" }
+	],
+	"item": [
+		{
+			"name": "00. Auth - Sign In Email (Auto-save Token)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"email\": \"test@example.com\",\n  \"password\": \"CorrectPassword123!\",\n  \"platform\": \"ios\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/auth/sign-in/email", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["auth", "sign-in", "email"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); var r = pm.response.json(); if (r.data?.session?.access_token) pm.collectionVariables.set('accessToken', r.data.session.access_token);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "01. Create Report - Future end_date Rejected (422)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"period_days\": 30,\n  \"end_date\": \"2099-01-01\",\n  \"locale\": \"vi\",\n  \"scope\": { \"health\": true, \"medication\": true }\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reports", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reports"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('422 Rejected', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "02. Create Report - scope.health = false Rejected (422)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"period_days\": 30,\n  \"locale\": \"vi\",\n  \"scope\": { \"health\": false, \"medication\": true }\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reports", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reports"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('422 Rejected', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "03. Create AI Report 30d (202 Accepted)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{accessToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"period_days\": 30,\n  \"locale\": \"vi\",\n  \"scope\": { \"health\": true, \"medication\": true }\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reports", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reports"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('202 Accepted', () => pm.response.to.have.status(202)); var d = pm.response.json().data; pm.collectionVariables.set('reportId', d.report_id); pm.collectionVariables.set('operationId', d.operation_id);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "04. List Reports (s32 - 200 OK)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reports?limit=10", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reports"], "query": [{ "key": "limit", "value": "10" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.items).to.be.an('array').that.is.not.empty;"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "05. Get Report Detail (s33 - VI)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reports/{{reportId}}?locale=vi", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reports", "{{reportId}}"], "query": [{ "key": "locale", "value": "vi" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(['QUEUED','GENERATING','VALIDATING','READY','FAILED']).to.include(pm.response.json().data.status);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "06. Download Printable Report File (s33-share - HTML A4)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/reports/{{reportId}}/file?locale=vi", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "reports", "{{reportId}}", "file"], "query": [{ "key": "locale", "value": "vi" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK or 409 if still generating', () => pm.expect([200, 409]).to.include(pm.response.code));"], "type": "text/javascript" } }]
+		}
+	]
+}
