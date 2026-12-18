@@ -147,6 +147,30 @@ func (h *Handler) SubmitAnswer(c *gin.Context) {
 	response.Success(c, http.StatusOK, MsgCheckinAnswerSaved, res)
 }
 
+// SubmitAnswersBatch handles POST /api/v1/profiles/:profileId/check-ins/:sessionId/answers/batch
+func (h *Handler) SubmitAnswersBatch(c *gin.Context) {
+	var req SubmitBatchAnswersRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusUnprocessableEntity, string(VALIDATION_FAILED), err.Error())
+		return
+	}
+	req.Locale = resolveLocale(c, req.Locale)
+
+	res, err := h.svc.SubmitAnswersBatch(
+		c.Request.Context(),
+		c.GetString(ContextKeyUserID),
+		c.Param(ParamProfileID),
+		c.Param(ParamSessionID),
+		c.GetHeader(HeaderIdempotencyKey),
+		req,
+	)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, MsgCheckinAnswerSaved, res)
+}
+
 // SubmitCheckin handles POST /api/v1/profiles/:profileId/check-ins/:sessionId/submit
 func (h *Handler) SubmitCheckin(c *gin.Context) {
 	var req SubmitCheckinRequest

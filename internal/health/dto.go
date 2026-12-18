@@ -21,6 +21,21 @@ type SubmitAnswerRequest struct {
 	Locale          string   `json:"locale"`
 }
 
+// BatchAnswerItem represents a single question answer inside SubmitBatchAnswersRequest.
+type BatchAnswerItem struct {
+	QuestionID   string   `json:"question_id" binding:"required"`
+	AnswerCode   *string  `json:"answer_code"`
+	NumericValue *float64 `json:"numeric_value"`
+	Skipped      bool     `json:"skipped"`
+}
+
+// SubmitBatchAnswersRequest records multiple answers atomically (e.g., all 6-7 Core anchors or all follow-ups).
+type SubmitBatchAnswersRequest struct {
+	Answers         []BatchAnswerItem `json:"answers" binding:"required,min=1"`
+	ExpectedVersion int               `json:"expected_version" binding:"required,min=1"`
+	Locale          string            `json:"locale"`
+}
+
 // SubmitCheckinRequest finalizes a draft session.
 type SubmitCheckinRequest struct {
 	ExpectedVersion int     `json:"expected_version" binding:"required,min=1"`
@@ -63,22 +78,24 @@ type LocalizedAnswerSummary struct {
 
 // CheckinSessionResponse represents the state of a check-in session with localized questions, AI metadata, and progress.
 type CheckinSessionResponse struct {
-	OperationID          string                     `json:"operation_id,omitempty"`
-	SessionID            string                     `json:"session_id"`
-	ProfileID            string                     `json:"profile_id"`
-	QuestionnaireVersion string                     `json:"questionnaire_version"`
-	Status               string                     `json:"status"`
-	Version              int                        `json:"version"`
-	Locale               string                     `json:"locale"`
-	AnsweredCount        int                        `json:"answered_count"`
-	TotalActiveQuestions int                        `json:"total_active_questions"`
-	ReadyForReview       bool                       `json:"ready_for_review"`
-	SelectorSource       string                     `json:"selector_source"`
-	AIModelVersion       string                     `json:"ai_model_version,omitempty"`
-	PromptVersion        string                     `json:"prompt_version,omitempty"`
-	NextQuestion         *catalog.LocalizedQuestion `json:"next_question,omitempty"`
-	Answers              []LocalizedAnswerSummary   `json:"answers"`
-	ReportedAt           *time.Time                 `json:"reported_at,omitempty"`
+	OperationID          string                      `json:"operation_id,omitempty"`
+	SessionID            string                      `json:"session_id"`
+	ProfileID            string                      `json:"profile_id"`
+	QuestionnaireVersion string                      `json:"questionnaire_version"`
+	Status               string                      `json:"status"`
+	Version              int                         `json:"version"`
+	Locale               string                      `json:"locale"`
+	AnsweredCount        int                         `json:"answered_count"`
+	TotalActiveQuestions int                         `json:"total_active_questions"`
+	ReadyForReview       bool                        `json:"ready_for_review"`
+	SelectorSource       string                      `json:"selector_source"`
+	AIModelVersion       string                      `json:"ai_model_version,omitempty"`
+	PromptVersion        string                      `json:"prompt_version,omitempty"`
+	NextQuestion         *catalog.LocalizedQuestion  `json:"next_question,omitempty"`
+	AnchorQuestions      []catalog.LocalizedQuestion `json:"anchor_questions,omitempty"`
+	FollowupQuestions    []catalog.LocalizedQuestion `json:"followup_questions,omitempty"`
+	Answers              []LocalizedAnswerSummary    `json:"answers"`
+	ReportedAt           *time.Time                  `json:"reported_at,omitempty"`
 }
 
 // SubmitCheckinResponse returns the finalized check-in outcome.

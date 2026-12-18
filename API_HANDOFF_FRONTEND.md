@@ -1206,14 +1206,19 @@ Dùng khi app mất mạng ngay lúc gửi lệnh tạo/sửa/dừng lịch ho�
 
 Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu cầu header `Authorization: Bearer <access_token>`.
 
-## 1. Flow 04 — Phiên Check-in Sức khỏe AI (13 câu DB song ngữ `vi` / `en`, hỏi động 6–9 câu/phiên)
-- Ngân hàng câu hỏi `v1` lưu dưới PostgreSQL (`question_bank_versions` + `question_bank_questions` dạng `JSONB i18n`) gồm tổng **13 câu**, nhưng **KHÔNG hỏi hết 13 câu mỗi lượt**, mỗi phiên chỉ hỏi từ **6 đến tối đa 9 câu** chia 3 tầng:
-  1. **6 câu Core (luôn hỏi):** `feeling`, `sleepHours`, `sleepQuality`, `activityMinutes`, `stress`, `symptom`. Ngày bình thường khỏe mạnh (`symptom: "none"`, ngủ đủ, không stress) sẽ dừng ngay ở câu 6 (0ms, không gọi AI).
-  2. **1 câu Điều kiện bắt buộc:** `severity` (tự bật khi `symptom != "none"`, tự gỡ nếu user quay lại chọn `"none"`).
-  3. **6 câu Đào sâu thích ứng (chọn động tối đa 2 câu bởi Gemini AI):** `symptomOnset`, `symptomContext`, `sleepDisruption`, `stressSource`, `hydrationNutrition`, `activityBarrier`. Khi kết thúc nhóm neo và có ít nhất 1 câu thỏa điều kiện, Gemini (`gemini-flash-lite-latest`, prompt `checkin-selector-v1`) dựa trên đáp án hiện tại + tóm tắt 7 ngày gần nhất (Zero PII) để chọn **tối đa 2 câu** đắt giá nhất hoặc trả `"NONE"` để kết thúc sớm.
-- **Cách Frontend điều khiển vòng lặp hỏi đáp:** Frontend **không hardcode số câu**, chỉ cần render `data.next_question` sau mỗi lần `POST /answers` cho đến khi `data.ready_for_review === true` (hoặc `data.next_question === null`) thì chuyển sang màn `s15-ai-review`.
-- Client gửi `locale=vi` hoặc `locale=en` (query/body hoặc header `Accept-Language`). Đáp án lưu mã ổn định (`answer_code`), nên đổi ngôn ngữ giữa phiên qua `GET /check-ins/{sessionId}?locale=en` vẫn giữ nguyên tiến độ.
-- **Biến môi trường AI trên Backend:** `AI_PROVIDER=GEMINI` (hoặc `RULE`), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-flash-lite-latest`, `GEMINI_BASE_URL`. Nếu thiếu key hoặc Gemini lỗi/429/timeout > `3s`, hệ thống tự động fallback an toàn về rule-based (`selector_source: "RULE_FALLBACK"`).
+## 1. Flow 04 — Phiên Check-in Sức khỏe AI (13 câu DB song ngữ `vi` / `en`, Server-Driven Batch + Single-Shot Gemini)
+- Ngân hàng câu hỏi `v1` lưu động dưới PostgreSQL (`question_bank_versions` + `question_bank_questions` dạng `JSONB i18n`) gồm tổng **13 câu** chia 3 tầng:
+  1. **6 câu Core (luôn hỏi):** `feeling`, `sleepHours`, `sleepQuality`, `activityMinutes`, `stress`, `symptom`. Ngày bình thường khỏe mạnh (`symptom: "none"`, ngủ đủ, không stress) sẽ dừng ngay sau batch Core (`ready_for_review: true`, **0ms, không gọi AI**).
+  2. **1 câu Điều kiện bắt buộc:** `severity` (có sẵn rule `show_when` trong `anchor_questions[]` để Frontend tự ẩn/hiện khi `symptom != "none"`, server cũng tự kiểm và tự gỡ nếu user đổi về `"none"`).
+  3. **6 câu Đào sâu thích ứng (chọn động theo từng ca — không giới hạn cứng `2` câu):** `symptomOnset`, `symptomContext`, `sleepDisruption`, `stressSource`, `hydrationNutrition`, `activityBarrier`. Ngay khi nhận xong nhóm câu Core qua **`POST .../answers/batch`** (hoặc `POST .../answers`), backend gọi **Gemini 1 lần duy nhất (`Single-Shot`, prompt `checkin-selector-v2`)** để chọn ra `0` đến tất cả câu phù hợp nhất tùy mức độ từng ca (kết thúc sớm trên ca nhẹ, hỏi đủ các mảng liên quan trên ca nhiều tín hiệu nặng đồng thời) và trả trọn mảng **`followup_questions[]`**.
+- **Luồng khuyến nghị cho Frontend Mobile (chỉ 3–4 HTTP request, 0ms giữa từng câu):**
+  1. **`POST /check-ins`** → nhận `session_id`, `version`, và `anchor_questions[]` (7 câu: 6 Core + `severity` kèm `show_when`) → render cục bộ trên máy không cần đợi mạng từng câu.
+  2. **`POST /check-ins/{sessionId}/answers/batch`** → gửi 1 lần cả 6 (hoặc 7) câu Core → nhận `followup_questions[]` (rỗng nếu `ready_for_review: true`).
+  3. *(Nếu `followup_questions[]` không rỗng)* Render cục bộ rồi gửi **`POST /check-ins/{sessionId}/answers/batch`** một lần nữa → nhận `ready_for_review: true`.
+  4. **`POST /check-ins/{sessionId}/submit`** → chốt phiên và tạo `health_record`.
+  *(API đơn lẻ `POST .../answers` vẫn giữ nguyên 100% để tương thích ngược và dùng khi user bấm sửa 1 câu ở màn Review `s15-ai-review`.)*
+- **Đa ngôn ngữ:** Truyền `locale=vi` hoặc `locale=en` (query/body hoặc header `Accept-Language`). Đáp án lưu bằng mã code ổn định nên gọi `GET /check-ins/{sessionId}?locale=en` bất kỳ lúc nào vẫn giữ nguyên tiến độ.
+- **Fallback an toàn:** Nếu thiếu key hoặc Gemini lỗi/429/timeout > `3s`, hệ thống tự chuyển sang `RULE_FALLBACK` theo **ưu tiên lâm sàng** (*Triệu chứng → Giấc ngủ → Căng thẳng*).
 
 ### 1.1. Tạo phiên Check-in mới (`s15` → `s15-question`)
 - **Method:** `POST`
@@ -1243,18 +1248,38 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
       "answered_count": 0,
       "total_active_questions": 6,
       "ready_for_review": false,
-      "selector_source": "CORE_ANCHOR",
+      "selector_source": "RULE",
       "next_question": {
         "question_id": "feeling",
-        "prompt": "Hôm nay bạn cảm thấy thế nào?",
+        "tier": "CORE",
+        "text_key": "ai_health.question_feeling",
         "input_type": "SINGLE_CHOICE",
+        "prompt": "Hôm nay bạn cảm thấy thế nào?",
         "options": [
-          { "code": "great", "numeric_value": 5, "label": "Rất khỏe" },
-          { "code": "good", "numeric_value": 4, "label": "Ổn" },
-          { "code": "tired", "numeric_value": 2, "label": "Hơi mệt" },
-          { "code": "unwell", "numeric_value": 1, "label": "Không khỏe" }
+          { "code": "5", "numeric_value": 5, "label": "Rất khỏe" },
+          { "code": "4", "numeric_value": 4, "label": "Ổn" },
+          { "code": "2", "numeric_value": 2, "label": "Hơi mệt" },
+          { "code": "1", "numeric_value": 1, "label": "Không khỏe" }
         ]
       },
+      "anchor_questions": [
+        { "question_id": "feeling", "tier": "CORE", "input_type": "SINGLE_CHOICE", "prompt": "..." },
+        { "question_id": "sleepHours", "tier": "CORE", "input_type": "SINGLE_CHOICE", "unit": "hours", "prompt": "..." },
+        { "question_id": "sleepQuality", "tier": "CORE", "input_type": "SINGLE_CHOICE", "prompt": "..." },
+        { "question_id": "activityMinutes", "tier": "CORE", "input_type": "SINGLE_CHOICE", "unit": "minutes", "prompt": "..." },
+        { "question_id": "stress", "tier": "CORE", "input_type": "SINGLE_CHOICE", "prompt": "..." },
+        { "question_id": "symptom", "tier": "CORE", "input_type": "SINGLE_CHOICE", "prompt": "..." },
+        {
+          "question_id": "severity",
+          "tier": "MANDATORY_FOLLOWUP",
+          "input_type": "SINGLE_CHOICE",
+          "prompt": "Mức độ khó chịu hôm nay như thế nào?",
+          "options": [ ... ],
+          "show_when": {
+            "all_of": [{ "question_id": "symptom", "not_in": ["none"] }]
+          }
+        }
+      ],
       "answers": []
     },
     "message": "CHECKIN_SESSION_CREATED"
@@ -1265,14 +1290,109 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
 - **Method:** `GET`
 - **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/check-ins/{sessionId}?locale=vi`
 - **Headers:** `Authorization: Bearer <access_token>`
-- **Response `200 OK` (`CHECKIN_SESSION_FOUND`):** Trả cùng cấu trúc JSON như mục `1.1` (kèm mảng `answers[]` đã lưu, `total_active_questions`, `ready_for_review`, `selector_source`, `ai_model_version`, `prompt_version`, và `next_question` theo `locale` mới nhất).
+- **Response `200 OK` (`CHECKIN_SESSION_FOUND`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "session_id": "chk_01J...",
+      "profile_id": "prof_01J...",
+      "questionnaire_version": "v1",
+      "status": "DRAFT",
+      "version": 2,
+      "locale": "vi",
+      "answered_count": 7,
+      "total_active_questions": 10,
+      "ready_for_review": false,
+      "selector_source": "GEMINI",
+      "ai_model_version": "gemini-flash-lite-latest",
+      "prompt_version": "checkin-selector-v2",
+      "next_question": {
+        "question_id": "symptomOnset",
+        "tier": "ADAPTIVE_FOLLOWUP",
+        "text_key": "ai_health.question_symptom_onset",
+        "input_type": "SINGLE_CHOICE",
+        "prompt": "Biểu hiện này xuất hiện từ khi nào?",
+        "options": [ ... ]
+      },
+      "anchor_questions": [ ... ],
+      "followup_questions": [
+        { "question_id": "symptomOnset", "tier": "ADAPTIVE_FOLLOWUP", "prompt": "...", "options": [ ... ] },
+        { "question_id": "sleepDisruption", "tier": "ADAPTIVE_FOLLOWUP", "prompt": "...", "options": [ ... ] },
+        { "question_id": "stressSource", "tier": "ADAPTIVE_FOLLOWUP", "prompt": "...", "options": [ ... ] }
+      ],
+      "answers": [
+        { "question_id": "feeling", "prompt": "Hôm nay bạn cảm thấy thế nào?", "answer_code": "2", "numeric_value": 2, "answer_label": "Hơi mệt", "skipped": false }
+      ]
+    },
+    "message": "CHECKIN_SESSION_FOUND"
+  }
+  ```
 
-### 1.3. Gửi hoặc sửa đáp án từng câu (`s15-question`)
+### 1.3. Gửi Batch Đáp án (`s15-question` — Khuyến nghị cho Mobile)
+Dùng 1 request để lưu toàn bộ nhóm 6–7 câu Core (và kích hoạt Gemini Single-Shot trả `followup_questions[]`), sau đó dùng lại chính API này để lưu nhóm câu đào sâu.
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/check-ins/{sessionId}/answers/batch`
+- **Headers:**
+  - `Authorization: Bearer <access_token>`
+  - `Idempotency-Key: <UUID>` *(bắt buộc lưu ở máy để retry an toàn khi mất mạng)*
+  - `Content-Type: application/json`
+- **Request Body (Chặng 1 — Gửi nhóm Core + `severity` nếu có):**
+  ```json
+  {
+    "expected_version": 1,
+    "locale": "vi",
+    "answers": [
+      { "question_id": "feeling", "answer_code": "2", "skipped": false },
+      { "question_id": "sleepHours", "answer_code": "4", "skipped": false },
+      { "question_id": "sleepQuality", "answer_code": "2", "skipped": false },
+      { "question_id": "activityMinutes", "answer_code": "0", "skipped": false },
+      { "question_id": "stress", "answer_code": "5", "skipped": false },
+      { "question_id": "symptom", "answer_code": "headache", "skipped": false },
+      { "question_id": "severity", "answer_code": "4", "skipped": false }
+    ]
+  }
+  ```
+- **Response `200 OK` (`CHECKIN_ANSWER_RECORDED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_batch_01...",
+      "session_id": "chk_01J...",
+      "profile_id": "prof_01J...",
+      "questionnaire_version": "v1",
+      "status": "DRAFT",
+      "version": 2,
+      "locale": "vi",
+      "answered_count": 7,
+      "total_active_questions": 10,
+      "ready_for_review": false,
+      "selector_source": "GEMINI",
+      "ai_model_version": "gemini-flash-lite-latest",
+      "prompt_version": "checkin-selector-v2",
+      "next_question": { "question_id": "symptomOnset", "tier": "ADAPTIVE_FOLLOWUP", "prompt": "...", "options": [ ... ] },
+      "anchor_questions": [ ... ],
+      "followup_questions": [
+        { "question_id": "symptomOnset", "tier": "ADAPTIVE_FOLLOWUP", "prompt": "...", "options": [ ... ] },
+        { "question_id": "sleepDisruption", "tier": "ADAPTIVE_FOLLOWUP", "prompt": "...", "options": [ ... ] },
+        { "question_id": "stressSource", "tier": "ADAPTIVE_FOLLOWUP", "prompt": "...", "options": [ ... ] }
+      ],
+      "answers": [ ... ]
+    },
+    "message": "CHECKIN_ANSWER_RECORDED"
+  }
+  ```
+- **Chặng 2 (nếu `followup_questions[]` không rỗng):** Gửi tiếp mảng `answers[]` của các câu đào sâu với `"expected_version": 2` → nhận lại `200 OK` với `"version": 3`, `"followup_questions": []`, `"ready_for_review": true`.
+- **Tra cứu kết quả khi mất mạng (Flow 09 `s38`):** Nếu gửi `/answers` hoặc `/answers/batch` bị rớt mạng trước khi nhận phản hồi, gọi `GET /api/v1/operations/{operationId}` sẽ nhận `{ "operation_id", "session_id", "count", "version" }`. Frontend dựa vào đây để biết lệnh đã commit (và `version` mới), rồi gọi `GET /check-ins/{sessionId}` để đồng bộ đầy đủ `followup_questions[]` & `answers[]`.
+- **Ràng buộc Batch:** Không gửi trùng `question_id` trong cùng 1 mảng `answers[]` (`422 VALIDATION_FAILED`).
+
+### 1.4. Gửi hoặc sửa 1 đáp án đơn lẻ (`s15-question`, `s15-ai-review`)
 - **Method:** `POST`
 - **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/check-ins/{sessionId}/answers`
 - **Headers:**
   - `Authorization: Bearer <access_token>`
-  - `Idempotency-Key: <UUID>` *(khuyên dùng để retry khi mất mạng không bị `409 VERSION_CONFLICT`)*
+  - `Idempotency-Key: <UUID>`
   - `Content-Type: application/json`
 - **Request Body:**
   ```json
@@ -1284,11 +1404,39 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
     "locale": "vi"
   }
   ```
-  > *(Với câu nhập số như `sleepHours`, `activityMinutes`: truyền `"numeric_value": 7.5` thay cho `answer_code`. Nếu `"skipped": true`, có thể bỏ trống `answer_code` và `numeric_value`.)*
-- **Response `200 OK` (`CHECKIN_ANSWER_RECORDED`):** Trả về `CheckinSessionResponse` cập nhật `version` mới, `answered_count`, `total_active_questions`, `ready_for_review`, `selector_source` (`GEMINI_ADAPTIVE` hoặc `RULE_FALLBACK` khi sang tầng 3), `answers[]` và `next_question` tiếp theo (hoặc `null` nếu đã `ready_for_review: true`).
-- **Lưu ý:** Hỗ trợ quay lại sửa câu cũ bất kỳ trong cùng session; nếu sửa `symptom` thành `"none"` (hoặc skip), server tự xóa đáp án `severity` cũ nếu có.
+  > *(Với câu nhập số: truyền `"numeric_value": 7.5` thay cho `answer_code`. Nếu `"skipped": true`, bỏ trống `answer_code` và `numeric_value`. Nếu sửa `symptom` thành `"none"`, server tự xóa `severity` và các câu đào sâu phụ thuộc.)*
+- **Response `200 OK` (`CHECKIN_ANSWER_RECORDED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_ans_01...",
+      "session_id": "chk_01J...",
+      "profile_id": "prof_01J...",
+      "questionnaire_version": "v1",
+      "status": "DRAFT",
+      "version": 7,
+      "locale": "vi",
+      "answered_count": 6,
+      "total_active_questions": 7,
+      "ready_for_review": false,
+      "selector_source": "RULE",
+      "next_question": {
+        "question_id": "severity",
+        "tier": "MANDATORY_FOLLOWUP",
+        "prompt": "Mức độ khó chịu hôm nay như thế nào?",
+        "options": [ ... ],
+        "show_when": { "all_of": [{ "question_id": "symptom", "not_in": ["none"] }] }
+      },
+      "anchor_questions": [ ... ],
+      "followup_questions": [ ... ],
+      "answers": [ ... ]
+    },
+    "message": "CHECKIN_ANSWER_RECORDED"
+  }
+  ```
 
-### 1.4. Xác nhận & Hoàn tất phiên Check-in (`s15-ai-review`)
+### 1.5. Xác nhận & Hoàn tất phiên Check-in (`s15-ai-review`)
 - **Method:** `POST`
 - **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/check-ins/{sessionId}/submit`
 - **Headers:**
@@ -1298,8 +1446,8 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
 - **Request Body:**
   ```json
   {
-    "expected_version": 7,
-    "reported_at": "2026-12-15T20:45:00+07:00",
+    "expected_version": 3,
+    "reported_at": "2026-12-18T20:45:00+07:00",
     "locale": "vi"
   }
   ```
@@ -1313,11 +1461,11 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
       "session_id": "chk_01J...",
       "profile_id": "prof_01J...",
       "status": "SUBMITTED",
-      "session_version": 8,
+      "session_version": 4,
       "health_record_id": "hrec_01J...",
       "record_version": 1,
-      "reported_at": "2026-12-15T13:45:00Z",
-      "answered_count": 7
+      "reported_at": "2026-12-18T13:45:00Z",
+      "answered_count": 10
     },
     "message": "CHECKIN_SUBMITTED"
   }
@@ -1342,7 +1490,7 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
     "value_primary": 122,
     "value_secondary": 78,
     "unit": "mmHg",
-    "recorded_for_at": "2026-12-15T07:30:00+07:00",
+    "recorded_for_at": "2026-12-18T07:30:00+07:00",
     "note": "Đo trước khi ăn sáng"
   }
   ```
@@ -1351,12 +1499,64 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
   - `HEART_RATE` (`bpm`): `value_primary` `[25, 250]`.
   - `WEIGHT` (`kg`): `value_primary` `[1.0, 500.0]`.
   - `TEMPERATURE` (`°C`): `value_primary` `[30.0, 45.0]`.
-- **Response `201 Created` (`HEALTH_MEASUREMENT_CREATED`):** Trả `HealthRecordItem` kèm `id`, `operation_id`, `record_type: "MEASUREMENT"`, `metric_type`, `value_primary`, `value_secondary`, `unit`, `version: 1`, `recorded_for_at`.
+- **Response `201 Created` (`HEALTH_MEASUREMENT_CREATED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "id": "hrec_01J...",
+      "operation_id": "op_01J...",
+      "profile_id": "prof_01J...",
+      "actor_account_id": "acc_01J...",
+      "record_type": "MEASUREMENT",
+      "metric_type": "BLOOD_PRESSURE",
+      "value_primary": 122,
+      "value_secondary": 78,
+      "unit": "mmHg",
+      "note": "Đo trước khi ăn sáng",
+      "source": "SELF_REPORTED",
+      "recorded_for_at": "2026-12-18T00:30:00Z",
+      "version": 1,
+      "created_at": "2026-12-18T00:31:00Z",
+      "updated_at": "2026-12-18T00:31:00Z"
+    },
+    "message": "HEALTH_MEASUREMENT_CREATED"
+  }
+  ```
 - Sai đơn vị trả `422 INVALID_METRIC_UNIT`; thời điểm tương lai quá 5 phút trả `422 FUTURE_TIMESTAMP_NOT_ALLOWED`.
 
-### 2.2. Danh sách & Chi tiết kèm Revision
-- **Danh sách:** `GET /api/v1/profiles/{profileId}/health-records?record_type=MEASUREMENT&metric_type=BLOOD_PRESSURE&from=YYYY-MM-DD&to=YYYY-MM-DD&cursor=<opaque>&limit=20` → `200 OK` (`HEALTH_RECORDS_FOUND`) trả `items[]`, `next_cursor`, `has_more`.
-- **Chi tiết:** `GET /api/v1/profiles/{profileId}/health-records/{recordId}?locale=vi` → `200 OK` (`HEALTH_RECORD_FOUND`) trả kèm `answers[]` (nếu là Check-in) hoặc `revisions[]` (lịch sử sửa số đo).
+### 2.2. Danh sách & Chi tiết kèm Revision (`s14`, `s29`)
+- **Danh sách:** `GET /api/v1/profiles/{profileId}/health-records?record_type=MEASUREMENT&metric_type=BLOOD_PRESSURE&from=YYYY-MM-DD&to=YYYY-MM-DD&cursor=<opaque>&limit=20`
+  - **Response `200 OK` (`HEALTH_RECORDS_FOUND`):**
+    ```json
+    {
+      "success": true,
+      "data": {
+        "items": [
+          {
+            "id": "hrec_01J...",
+            "profile_id": "prof_01J...",
+            "actor_account_id": "acc_01J...",
+            "record_type": "MEASUREMENT",
+            "metric_type": "BLOOD_PRESSURE",
+            "value_primary": 122,
+            "value_secondary": 78,
+            "unit": "mmHg",
+            "source": "SELF_REPORTED",
+            "recorded_for_at": "2026-12-18T00:30:00Z",
+            "version": 1,
+            "created_at": "2026-12-18T00:31:00Z",
+            "updated_at": "2026-12-18T00:31:00Z"
+          }
+        ],
+        "next_cursor": null,
+        "has_more": false
+      },
+      "message": "HEALTH_RECORDS_FOUND"
+    }
+    ```
+- **Chi tiết:** `GET /api/v1/profiles/{profileId}/health-records/{recordId}?locale=vi`
+  - **Response `200 OK` (`HEALTH_RECORD_FOUND`):** Trả `HealthRecordItem` như trên, kèm `answers[]` (nếu `record_type: "CHECKIN"`) hoặc `revisions[]` (lịch sử sửa số đo nếu `record_type: "MEASUREMENT"`).
 
 ### 2.3. Hiệu chỉnh số đo tay (bảo tồn Revision gốc — `s29-edit`)
 - **Method:** `PATCH`
@@ -1371,7 +1571,7 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
     "reason": "Đo lại sau nghỉ 5 phút"
   }
   ```
-- **Response `200 OK` (`HEALTH_MEASUREMENT_AMENDED`):** Trả `HealthRecordItem` với `version` tăng lên và mảng `revisions[]` mới nhất. Sai `expected_version` trả `409 VERSION_CONFLICT`.
+- **Response `200 OK` (`HEALTH_MEASUREMENT_AMENDED`):** Trả `HealthRecordItem` với `"version": 2`, giá trị mới và mảng `revisions[]` lưu lại phiên bản cũ + `reason`. Sai `expected_version` trả `409 VERSION_CONFLICT`.
 
 ---
 
@@ -1380,8 +1580,86 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
 - **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/analysis?period_days=30&end_date=YYYY-MM-DD&locale=vi`
 - **Headers:** `Authorization: Bearer <access_token>`
 - **`period_days` hợp lệ:** `3`, `7`, `30`, `60`, `90` (mặc định `30`).
-- **Response `200 OK` (`HEALTH_ANALYSIS_FOUND`):** Trả `period_days`, `from_date`, `to_date`, `answered_days`, `tracking_score` (kèm `is_demo_metric: true`), `daily_checkin_series[]`, `measurement_series[]` (cho `s30`), và `period_comparison` (`eligible: true` chỉ khi **cả kỳ hiện tại lẫn kỳ trước đều có ≥ 3 ngày trả lời**).
-- **Quy tắc dữ liệu chuẩn xác:** Dùng giá trị hợp lệ **mới nhất trong ngày** nếu 1 ngày check-in nhiều lần; ngày không có dữ liệu giữ `null` (không điền `0`).
+- **Response `200 OK` (`HEALTH_ANALYSIS_FOUND`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "profile_id": "prof_01J...",
+      "locale": "vi",
+      "timezone": "Asia/Ho_Chi_Minh",
+      "period_days": 30,
+      "from_date": "2026-11-19",
+      "to_date": "2026-12-18",
+      "coverage": {
+        "total_days": 30,
+        "answered_days": 5,
+        "missing_days": 25,
+        "checkin_count": 6,
+        "skipped_count": 1
+      },
+      "summary_stats": {
+        "avg_feeling": 3.4,
+        "avg_sleep_hours": 6.2,
+        "avg_sleep_quality": 3.0,
+        "avg_activity_minutes": 20,
+        "avg_stress": 3.2,
+        "high_stress_days": 2,
+        "symptom_with_high_stress_days": 1
+      },
+      "symptom_days": [
+        { "symptom": "headache", "label": "Đau đầu", "days": 2 }
+      ],
+      "tracking_score": {
+        "score": 68,
+        "sleep_quality_score": 60,
+        "activity_score": 66.7,
+        "feeling_score": 68,
+        "relaxation_score": 64,
+        "available_components": 4,
+        "total_components": 4,
+        "is_demo_metric": true
+      },
+      "period_comparison": {
+        "eligible": false,
+        "min_required_days": 3,
+        "current_answered_days": 5,
+        "previous_answered_days": 1,
+        "previous_sleep_avg": null,
+        "sleep_delta_hours": null,
+        "previous_feeling_avg": null,
+        "feeling_delta": null
+      },
+      "daily_series": [
+        {
+          "date": "2026-12-18",
+          "feeling": 4,
+          "sleep_hours": 7,
+          "sleep_quality": 4,
+          "activity_minutes": 30,
+          "stress": 2,
+          "symptom": "none",
+          "severity": null
+        }
+      ],
+      "measurement_series": [
+        {
+          "metric_type": "BLOOD_PRESSURE",
+          "unit": "mmHg",
+          "count": 1,
+          "avg_primary": 118,
+          "min_primary": 118,
+          "max_primary": 118,
+          "points": [
+            { "id": "hrec_01J...", "recorded_for_at": "2026-12-18T00:30:00Z", "value_primary": 118, "value_secondary": 78, "unit": "mmHg", "version": 2 }
+          ]
+        }
+      ]
+    },
+    "message": "HEALTH_ANALYSIS_FOUND"
+  }
+  ```
+- **Quy tắc dữ liệu chuẩn xác:** Dùng giá trị hợp lệ **mới nhất trong ngày** nếu 1 ngày check-in nhiều lần; ngày không có dữ liệu giữ `null` (không điền `0`). `period_comparison.eligible` chỉ là `true` khi **cả kỳ hiện tại lẫn kỳ trước đều có ≥ 3 ngày trả lời**.
 
 ---
 
@@ -1427,14 +1705,72 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
     "expected_version": 0
   }
   ```
-- **Response `200 OK` (`REMINDER_PREFERENCE_UPDATED`):** Trả `ReminderPreference` đã lưu với `version` tăng lên `1`, `is_default: false`, `updated_at`.
+- **Response `200 OK` (`REMINDER_PREFERENCE_UPDATED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "profile_id": "prof_01J...",
+      "account_id": "acc_01J...",
+      "enabled": true,
+      "lead_time_minutes": 15,
+      "snooze_minutes": 10,
+      "quiet_hours_start": "22:30",
+      "quiet_hours_end": "06:30",
+      "channels": ["LOCAL", "PUSH"],
+      "version": 1,
+      "is_default": false,
+      "updated_at": "2026-12-18T09:00:00Z"
+    },
+    "message": "REMINDER_PREFERENCE_UPDATED"
+  }
+  ```
 
 ### 4.3. Đăng ký & Thu hồi Thiết bị (`s26`)
-- **Đăng ký / Cập nhật thiết bị:** `PUT /api/v1/devices/{deviceId}`
-  - **Request Body:** `{ "platform": "ANDROID", "push_token": "fcm_...", "locale": "vi", "timezone": "Asia/Ho_Chi_Minh", "notifications_enabled": true }` (`platform`: `IOS` | `ANDROID` | `WEB`).
-  - **Response `200 OK` (`DEVICE_REGISTERED`):** Trả `{ "id", "account_id", "device_id", "platform", "has_push_token", "locale", "timezone", "notifications_enabled" }`.
-- **Thu hồi thiết bị (khi đăng xuất / tắt thông báo):** `DELETE /api/v1/devices/{deviceId}`
-  - **Response `200 OK` (`DEVICE_REVOKED`):** Trả `{ "device_id", "revoked": true }`.
+- **Đăng ký / Cập nhật thiết bị (`PUT /api/v1/devices/{deviceId}`):**
+  - **Headers:** `Authorization: Bearer <access_token>`, `Content-Type: application/json`
+  - **Request Body:**
+    ```json
+    {
+      "platform": "ANDROID",
+      "push_token": "fcm_token_xyz...",
+      "locale": "vi",
+      "timezone": "Asia/Ho_Chi_Minh",
+      "notifications_enabled": true
+    }
+    ```
+    > `platform` hợp lệ: `IOS` | `ANDROID` | `WEB`.
+  - **Response `200 OK` (`DEVICE_REGISTERED`):**
+    ```json
+    {
+      "success": true,
+      "data": {
+        "id": "reg_01J...",
+        "account_id": "acc_01J...",
+        "device_id": "postman-device-001",
+        "platform": "ANDROID",
+        "has_push_token": true,
+        "locale": "vi",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "notifications_enabled": true,
+        "last_seen_at": "2026-12-18T09:05:00Z"
+      },
+      "message": "DEVICE_REGISTERED"
+    }
+    ```
+- **Thu hồi thiết bị (`DELETE /api/v1/devices/{deviceId}`):**
+  - **Headers:** `Authorization: Bearer <access_token>`
+  - **Response `200 OK` (`DEVICE_REVOKED`):**
+    ```json
+    {
+      "success": true,
+      "data": {
+        "device_id": "postman-device-001",
+        "revoked": true
+      },
+      "message": "DEVICE_REVOKED"
+    }
+    ```
 
 
 ---

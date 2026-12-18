@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -44,16 +46,22 @@ type HealthPeriodSourceData struct {
 	SkippedRanges []time.Time
 }
 
-// UpsertAnswerTxParams encapsulates inputs for idempotently recording an answer inside one transaction.
-type UpsertAnswerTxParams struct {
-	ProfileID       string
-	ActorID         string
-	SessionID       string
-	ExpectedVersion int
+// AnswerInput represents one raw answer item validated and persisted inside UpsertCheckinAnswersTx.
+type AnswerInput struct {
 	QuestionID      string
 	RawAnswerCode   *string
 	RawNumericValue *float64
 	Skipped         bool
+}
+
+// UpsertAnswersTxParams encapsulates inputs for idempotently recording 1 or more answers inside one transaction.
+type UpsertAnswersTxParams struct {
+	ProfileID       string
+	ActorID         string
+	SessionID       string
+	ExpectedVersion int
+	Answers         []AnswerInput
+	CommandType     string
 	LoadBankFn      func(ctx context.Context, version string) (*catalog.QuestionBank, error)
 	PruneInvalidFn  func(bank *catalog.QuestionBank, answered map[string]catalog.AnsweredState, existingAISelected []string) (nextSelected []string, removedIDs []string)
 	IdempotencyKey  string
@@ -82,7 +90,7 @@ type Repository interface {
 	LoadQuestionBank(ctx context.Context, version string) (*catalog.QuestionBank, error)
 	CreateCheckinSessionTx(ctx context.Context, profileID, actorID, idempotencyKey, payloadHash string, initialOrder []string, nowUTC time.Time) (*CheckinSessionDetail, string, bool, error)
 	GetCheckinSessionDetail(ctx context.Context, profileID, sessionID string) (*CheckinSessionDetail, error)
-	UpsertCheckinAnswerTx(ctx context.Context, params UpsertAnswerTxParams) (*CheckinSessionDetail, string, bool, error)
+	UpsertCheckinAnswersTx(ctx context.Context, params UpsertAnswersTxParams) (*CheckinSessionDetail, string, bool, error)
 	UpdateSessionAISelection(ctx context.Context, profileID, sessionID string, aiSelectedIDs, questionOrder []string, aiCompleted bool, selectorSource, modelVersion, promptVersion string, nowUTC time.Time) error
 	SubmitCheckinSessionTx(ctx context.Context, profileID, actorID, sessionID string, expectedVersion int, reportedAt time.Time, idempotencyKey, payloadHash string, nowUTC time.Time) (*SubmitCheckinResponse, error)
 	CreateMeasurementTx(ctx context.Context, rec HealthRecord, idempotencyKey, payloadHash string) (*HealthRecordItem, error)
@@ -396,7 +404,7 @@ func (r *pgHealthRepository) GetCheckinSessionDetail(ctx context.Context, profil
 	return loadSessionDetailQuerier(ctx, r.db, profileID, sessionID)
 }
 
-func (r *pgHealthRepository) UpsertCheckinAnswerTx(ctx context.Context, params UpsertAnswerTxParams) (*CheckinSessionDetail, string, bool, error) {
+func (r *pgHealthRepository) UpsertCheckinAnswersTx(ctx context.Context, params UpsertAnswersTxParams) (*CheckinSessionDetail, string, bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("begin tx: %w", err)
@@ -422,7 +430,8 @@ func (r *pgHealthRepository) UpsertCheckinAnswerTx(ctx context.Context, params U
 	type cachedAnswerRef struct {
 		OperationID string `json:"operation_id"`
 		SessionID   string `json:"session_id"`
-		QuestionID  string `json:"question_id"`
+		QuestionID  string `json:"question_id,omitempty"`
+		Count       int    `json:"count,omitempty"`
 		Version     int    `json:"version"`
 	}
 	if raw, found, err := checkOperationTx(ctx, tx, params.ActorID, params.IdempotencyKey, params.PayloadHash); err != nil {
@@ -446,15 +455,40 @@ func (r *pgHealthRepository) UpsertCheckinAnswerTx(ctx context.Context, params U
 	if currentVersion != params.ExpectedVersion {
 		return nil, "", false, fmt.Errorf("%w: expected version %d, got %d", ErrVersionConflict, currentVersion, params.ExpectedVersion)
 	}
+	if len(params.Answers) == 0 {
+		return nil, "", false, fmt.Errorf("%w: at least one answer is required", ErrValidationFailed)
+	}
 
 	bank, err := params.LoadBankFn(ctx, bankVersion)
 	if err != nil {
 		return nil, "", false, err
 	}
-	qDef, ok := bank.FindQuestion(strings.TrimSpace(params.QuestionID))
-	if !ok {
-		return nil, "", false, fmt.Errorf("%w: unknown question_id %q", ErrValidationFailed, params.QuestionID)
+	if len(params.Answers) > len(bank.Questions) {
+		return nil, "", false, fmt.Errorf("%w: batch size %d exceeds question bank size %d", ErrValidationFailed, len(params.Answers), len(bank.Questions))
 	}
+
+	type resolvedInput struct {
+		qDef  catalog.QuestionDef
+		input AnswerInput
+	}
+	resolved := make([]resolvedInput, 0, len(params.Answers))
+	seenIDs := make(map[string]bool, len(params.Answers))
+	for _, ans := range params.Answers {
+		trimmedID := strings.TrimSpace(ans.QuestionID)
+		if seenIDs[trimmedID] {
+			return nil, "", false, fmt.Errorf("%w: duplicate question_id %q in batch", ErrValidationFailed, trimmedID)
+		}
+		seenIDs[trimmedID] = true
+		qDef, ok := bank.FindQuestion(trimmedID)
+		if !ok {
+			return nil, "", false, fmt.Errorf("%w: unknown question_id %q", ErrValidationFailed, ans.QuestionID)
+		}
+		resolved = append(resolved, resolvedInput{qDef: qDef, input: ans})
+	}
+	// Ensure CORE questions are evaluated before MANDATORY_FOLLOWUP / ADAPTIVE_FOLLOWUP inside a batch.
+	sort.SliceStable(resolved, func(i, j int) bool {
+		return catalog.TierPriority(resolved[i].qDef.Tier) < catalog.TierPriority(resolved[j].qDef.Tier)
+	})
 
 	var existingAISelected []string
 	_ = json.Unmarshal([]byte(aiSelRaw), &existingAISelected)
@@ -465,25 +499,13 @@ func (r *pgHealthRepository) UpsertCheckinAnswerTx(ctx context.Context, params U
 	if err != nil {
 		return nil, "", false, err
 	}
-	answeredBefore := make(map[string]catalog.AnsweredState, len(prevAnswers))
+	answeredBefore := make(map[string]catalog.AnsweredState, len(prevAnswers)+len(resolved))
 	for _, a := range prevAnswers {
 		answeredBefore[a.QuestionID] = catalog.AnsweredState{
 			QuestionID: a.QuestionID, AnswerCode: a.AnswerCode, NumericValue: a.NumericValue, Unit: a.Unit, Skipped: a.Skipped,
 		}
 	}
-	if qDef.Tier != catalog.TierCore && !catalog.EvaluateTriggerRule(qDef.TriggerRule, answeredBefore) {
-		return nil, "", false, fmt.Errorf("%w: question %q is not active for current answers", ErrValidationFailed, qDef.ID)
-	}
-	if qDef.Tier == catalog.TierAdaptiveFollowup && !slicesContains(existingAISelected, qDef.ID) {
-		return nil, "", false, fmt.Errorf("%w: adaptive question %q was not selected for this session", ErrValidationFailed, qDef.ID)
-	}
 
-	code, numVal, unit, err := catalog.ValidateAndNormalizeAnswer(qDef, params.RawAnswerCode, params.RawNumericValue, params.Skipped)
-	if err != nil {
-		return nil, "", false, fmt.Errorf("%w: %v", ErrValidationFailed, err)
-	}
-
-	ansID := id.NewUUID()
 	const upsertAns = `
 		INSERT INTO health_checkin_answers (id, session_id, question_id, answer_code, numeric_value, unit, skipped, provenance, answered_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -495,11 +517,42 @@ func (r *pgHealthRepository) UpsertCheckinAnswerTx(ctx context.Context, params U
 			provenance = EXCLUDED.provenance,
 			answered_at = EXCLUDED.answered_at
 	`
-	if _, err := tx.ExecContext(ctx, upsertAns,
-		ansID, params.SessionID, qDef.ID, code,
-		numVal, unit, params.Skipped, SourceSelfReported, params.NowUTC,
-	); err != nil {
-		return nil, "", false, fmt.Errorf("upsert checkin answer: %w", err)
+	isBatch := len(resolved) > 1
+	for _, item := range resolved {
+		qDef := item.qDef
+		ans := item.input
+		if qDef.Tier != catalog.TierCore && !catalog.EvaluateTriggerRule(qDef.TriggerRule, answeredBefore) {
+			if isBatch && qDef.Tier == catalog.TierMandatoryFollowup {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM health_checkin_answers WHERE session_id = $1 AND question_id = $2`, params.SessionID, qDef.ID); err != nil {
+					return nil, "", false, fmt.Errorf("prune inactive mandatory followup %s: %w", qDef.ID, err)
+				}
+				delete(answeredBefore, qDef.ID)
+				continue
+			}
+			return nil, "", false, fmt.Errorf("%w: question %q is not active for current answers", ErrValidationFailed, qDef.ID)
+		}
+		if qDef.Tier == catalog.TierAdaptiveFollowup && !slices.Contains(existingAISelected, qDef.ID) {
+			return nil, "", false, fmt.Errorf("%w: adaptive question %q was not selected for this session", ErrValidationFailed, qDef.ID)
+		}
+
+		code, numVal, unit, err := catalog.ValidateAndNormalizeAnswer(qDef, ans.RawAnswerCode, ans.RawNumericValue, ans.Skipped)
+		if err != nil {
+			return nil, "", false, fmt.Errorf("%w: %v", ErrValidationFailed, err)
+		}
+
+		if _, err := tx.ExecContext(ctx, upsertAns,
+			id.NewUUID(), params.SessionID, qDef.ID, code,
+			numVal, unit, ans.Skipped, SourceSelfReported, params.NowUTC,
+		); err != nil {
+			return nil, "", false, fmt.Errorf("upsert checkin answer: %w", err)
+		}
+		answeredBefore[qDef.ID] = catalog.AnsweredState{
+			QuestionID:   qDef.ID,
+			AnswerCode:   code,
+			NumericValue: numVal,
+			Unit:         unit,
+			Skipped:      ans.Skipped,
+		}
 	}
 
 	answers, err := loadSessionAnswersTx(ctx, tx, params.SessionID)
@@ -563,12 +616,20 @@ func (r *pgHealthRepository) UpsertCheckinAnswerTx(ctx context.Context, params U
 	if opID == "" {
 		opID = id.NewUUID()
 	}
-	if err := saveOperationTx(ctx, tx, params.ActorID, opID, CommandSubmitCheckinAnswer, params.PayloadHash, cachedAnswerRef{
+	cmdType := params.CommandType
+	if cmdType == "" {
+		cmdType = CommandSubmitCheckinAnswer
+	}
+	ref := cachedAnswerRef{
 		OperationID: opID,
 		SessionID:   params.SessionID,
-		QuestionID:  qDef.ID,
+		Count:       len(resolved),
 		Version:     newVersion,
-	}); err != nil {
+	}
+	if len(resolved) == 1 {
+		ref.QuestionID = resolved[0].qDef.ID
+	}
+	if err := saveOperationTx(ctx, tx, params.ActorID, opID, cmdType, params.PayloadHash, ref); err != nil {
 		return nil, "", false, err
 	}
 

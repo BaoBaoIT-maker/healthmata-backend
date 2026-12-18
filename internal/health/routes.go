@@ -15,10 +15,11 @@ import (
 
 const (
 	ProfilesRouteGroup     = "/profiles"
-	CheckinsSubpath        = "/:profileId/check-ins"
-	CheckinDetailSubpath   = "/:profileId/check-ins/:sessionId"
-	CheckinAnswersSubpath  = "/:profileId/check-ins/:sessionId/answers"
-	CheckinSubmitSubpath   = "/:profileId/check-ins/:sessionId/submit"
+	CheckinsSubpath           = "/:profileId/check-ins"
+	CheckinDetailSubpath      = "/:profileId/check-ins/:sessionId"
+	CheckinAnswersSubpath     = "/:profileId/check-ins/:sessionId/answers"
+	CheckinAnswersBatchSubpath = "/:profileId/check-ins/:sessionId/answers/batch"
+	CheckinSubmitSubpath      = "/:profileId/check-ins/:sessionId/submit"
 	HealthRecordsSubpath   = "/:profileId/health-records"
 	HealthRecordDetailPath = "/:profileId/health-records/:recordId"
 	AnalysisSubpath        = "/:profileId/analysis"
@@ -39,6 +40,7 @@ func RegisterRoutesWithLimiters(router gin.IRouter, h *Handler, authMW, readLimi
 		profiles.POST(CheckinsSubpath, middleware.NonNilHandlers(authMW, writeLimiter, h.CreateCheckinSession)...)
 		profiles.GET(CheckinDetailSubpath, middleware.NonNilHandlers(authMW, readLimiter, h.GetCheckinSession)...)
 		profiles.POST(CheckinAnswersSubpath, middleware.NonNilHandlers(authMW, writeLimiter, h.SubmitAnswer)...)
+		profiles.POST(CheckinAnswersBatchSubpath, middleware.NonNilHandlers(authMW, writeLimiter, h.SubmitAnswersBatch)...)
 		profiles.POST(CheckinSubmitSubpath, middleware.NonNilHandlers(authMW, writeLimiter, h.SubmitCheckin)...)
 
 		profiles.POST(HealthRecordsSubpath, middleware.NonNilHandlers(authMW, writeLimiter, h.CreateMeasurement)...)

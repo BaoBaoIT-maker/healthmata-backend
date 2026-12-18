@@ -311,7 +311,7 @@
 							"pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
 							"var d = pm.response.json().data;",
 							"pm.collectionVariables.set('sessionVersion', String(d.version));",
-							"pm.expect(d.total_active_questions).to.be.at.most(9);"
+							"pm.expect(d.total_active_questions).to.be.at.most(13);"
 						],
 						"type": "text/javascript"
 					}
@@ -621,6 +621,46 @@
 				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/devices/{{deviceId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["devices", "{{deviceId}}"] }
 			},
 			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.expect(pm.response.json().data.revoked).to.eql(true);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "14a. Check-in Batch - Create Session (Verify anchor_questions)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+				"body": { "mode": "raw", "raw": "{\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('201 Created', () => pm.response.to.have.status(201)); var d = pm.response.json().data; pm.expect(d.anchor_questions).to.be.an('array').that.has.lengthOf(7); pm.collectionVariables.set('batchSessionId', d.session_id); pm.collectionVariables.set('batchVersion', String(d.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "14b. Check-in Batch - Submit 7 Core+Severity Answers (Single-Shot Gemini)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }, { "key": "Idempotency-Key", "value": "{{$guid}}" }],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": {{batchVersion}},\n  \"locale\": \"vi\",\n  \"answers\": [\n    { \"question_id\": \"feeling\", \"answer_code\": \"2\", \"skipped\": false },\n    { \"question_id\": \"sleepHours\", \"answer_code\": \"4\", \"skipped\": false },\n    { \"question_id\": \"sleepQuality\", \"answer_code\": \"2\", \"skipped\": false },\n    { \"question_id\": \"activityMinutes\", \"answer_code\": \"0\", \"skipped\": false },\n    { \"question_id\": \"stress\", \"answer_code\": \"5\", \"skipped\": false },\n    { \"question_id\": \"symptom\", \"answer_code\": \"headache\", \"skipped\": false },\n    { \"question_id\": \"severity\", \"answer_code\": \"4\", \"skipped\": false }\n  ]\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{batchSessionId}}/answers/batch", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{batchSessionId}}", "answers", "batch"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); var d = pm.response.json().data; pm.collectionVariables.set('batchVersion', String(d.version)); pm.expect(d.followup_questions).to.be.an('array').that.is.not.empty; var ans = d.followup_questions.map(q => ({ question_id: q.question_id, answer_code: q.options[0].code, skipped: false })); pm.collectionVariables.set('batchFollowupPayload', JSON.stringify(ans));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "14c. Check-in Batch - Submit Adaptive Follow-ups (Ready For Review)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }, { "key": "Idempotency-Key", "value": "{{$guid}}" }],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": {{batchVersion}},\n  \"locale\": \"vi\",\n  \"answers\": {{batchFollowupPayload}}\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{batchSessionId}}/answers/batch", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{batchSessionId}}", "answers", "batch"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); var d = pm.response.json().data; pm.expect(d.ready_for_review).to.eql(true); pm.collectionVariables.set('batchVersion', String(d.version));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "14d. Check-in Batch - Finalize Submit (201 Created)",
+			"request": {
+				"method": "POST",
+				"header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }, { "key": "Content-Type", "value": "application/json" }, { "key": "Idempotency-Key", "value": "{{$guid}}" }],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": {{batchVersion}},\n  \"locale\": \"vi\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{profileId}}/check-ins/{{batchSessionId}}/submit", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{profileId}}", "check-ins", "{{batchSessionId}}", "submit"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('201 Created', () => pm.response.to.have.status(201)); pm.expect(pm.response.json().data.status).to.eql('SUBMITTED');"], "type": "text/javascript" } }]
 		}
 	]
 }

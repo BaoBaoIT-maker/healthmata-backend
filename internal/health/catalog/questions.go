@@ -19,6 +19,10 @@ const (
 	TierMandatoryFollowup = "MANDATORY_FOLLOWUP"
 	TierAdaptiveFollowup  = "ADAPTIVE_FOLLOWUP"
 
+	TierPriorityCore              = 1
+	TierPriorityMandatoryFollowup = 2
+	TierPriorityAdaptiveFollowup  = 3
+
 	QuestionFeeling            = "feeling"
 	QuestionSleepHours         = "sleepHours"
 	QuestionSleepQuality       = "sleepQuality"
@@ -42,6 +46,19 @@ const (
 	UnitHours             = "hours"
 	UnitMinutes           = "minutes"
 )
+
+// TierPriority returns the deterministic evaluation precedence for a question tier
+// so batch submissions always process CORE anchors before conditional follow-ups.
+func TierPriority(tier string) int {
+	switch tier {
+	case TierCore:
+		return TierPriorityCore
+	case TierMandatoryFollowup:
+		return TierPriorityMandatoryFollowup
+	default:
+		return TierPriorityAdaptiveFollowup
+	}
+}
 
 // RuleClause defines one condition against an answered question.
 type RuleClause struct {
@@ -118,6 +135,7 @@ type LocalizedQuestion struct {
 	Prompt     string            `json:"prompt"`
 	Note       string            `json:"note,omitempty"`
 	Options    []LocalizedOption `json:"options"`
+	ShowWhen   *TriggerRule      `json:"show_when,omitempty"`
 }
 
 func floatPtr(v float64) *float64 { return &v }
@@ -182,6 +200,11 @@ func (q QuestionDef) Localize(loc string) LocalizedQuestion {
 			Label:        opt.Label.Get(normLoc),
 		})
 	}
+	var showWhen *TriggerRule
+	if q.Tier == TierMandatoryFollowup && q.TriggerRule != nil {
+		ruleCopy := *q.TriggerRule
+		showWhen = &ruleCopy
+	}
 	return LocalizedQuestion{
 		QuestionID: q.ID,
 		Tier:       q.Tier,
@@ -191,6 +214,7 @@ func (q QuestionDef) Localize(loc string) LocalizedQuestion {
 		Prompt:     q.Prompt.Get(normLoc),
 		Note:       q.Note.Get(normLoc),
 		Options:    opts,
+		ShowWhen:   showWhen,
 	}
 }
 

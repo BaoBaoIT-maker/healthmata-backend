@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -141,7 +143,7 @@ func (m *memHealthRepo) GetCheckinSessionDetail(_ context.Context, profileID, se
 	return &CheckinSessionDetail{Session: s, Answers: m.sortedAnswers(sessionID)}, nil
 }
 
-func (m *memHealthRepo) UpsertCheckinAnswerTx(ctx context.Context, params UpsertAnswerTxParams) (*CheckinSessionDetail, string, bool, error) {
+func (m *memHealthRepo) UpsertCheckinAnswersTx(ctx context.Context, params UpsertAnswersTxParams) (*CheckinSessionDetail, string, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -175,31 +177,67 @@ func (m *memHealthRepo) UpsertCheckinAnswerTx(ctx context.Context, params Upsert
 	if err != nil {
 		return nil, "", false, err
 	}
-	qDef, ok := bank.FindQuestion(params.QuestionID)
-	if !ok {
-		return nil, "", false, fmt.Errorf("%w: unknown question_id %q", ErrValidationFailed, params.QuestionID)
+	if len(params.Answers) > len(bank.Questions) {
+		return nil, "", false, fmt.Errorf("%w: batch size exceeds question bank size", ErrValidationFailed)
 	}
+
+	type resolvedInput struct {
+		qDef  catalog.QuestionDef
+		input AnswerInput
+	}
+	resolved := make([]resolvedInput, 0, len(params.Answers))
+	seenIDs := make(map[string]bool, len(params.Answers))
+	for _, ans := range params.Answers {
+		trimmedID := strings.TrimSpace(ans.QuestionID)
+		if seenIDs[trimmedID] {
+			return nil, "", false, fmt.Errorf("%w: duplicate question_id %q in batch", ErrValidationFailed, trimmedID)
+		}
+		seenIDs[trimmedID] = true
+		qDef, ok := bank.FindQuestion(trimmedID)
+		if !ok {
+			return nil, "", false, fmt.Errorf("%w: unknown question_id %q", ErrValidationFailed, ans.QuestionID)
+		}
+		resolved = append(resolved, resolvedInput{qDef: qDef, input: ans})
+	}
+	sort.SliceStable(resolved, func(i, j int) bool {
+		return catalog.TierPriority(resolved[i].qDef.Tier) < catalog.TierPriority(resolved[j].qDef.Tier)
+	})
+
 	ansBefore := map[string]catalog.AnsweredState{}
 	for _, a := range m.answers[params.SessionID] {
 		ansBefore[a.QuestionID] = catalog.AnsweredState{
 			QuestionID: a.QuestionID, AnswerCode: a.AnswerCode, NumericValue: a.NumericValue, Unit: a.Unit, Skipped: a.Skipped,
 		}
 	}
-	if qDef.Tier != catalog.TierCore && !catalog.EvaluateTriggerRule(qDef.TriggerRule, ansBefore) {
-		return nil, "", false, fmt.Errorf("%w: question %q is not active", ErrValidationFailed, qDef.ID)
-	}
-	if qDef.Tier == catalog.TierAdaptiveFollowup && !slicesContains(s.AISelectedIDs, qDef.ID) {
-		return nil, "", false, fmt.Errorf("%w: adaptive question %q not selected", ErrValidationFailed, qDef.ID)
-	}
-	code, numVal, unit, err := catalog.ValidateAndNormalizeAnswer(qDef, params.RawAnswerCode, params.RawNumericValue, params.Skipped)
-	if err != nil {
-		return nil, "", false, fmt.Errorf("%w: %v", ErrValidationFailed, err)
-	}
 
-	m.answers[params.SessionID][qDef.ID] = CheckinAnswer{
-		ID: id.NewUUID(), SessionID: params.SessionID, QuestionID: qDef.ID,
-		AnswerCode: code, NumericValue: numVal, Unit: unit, Skipped: params.Skipped,
-		Provenance: SourceSelfReported, AnsweredAt: params.NowUTC,
+	isBatch := len(resolved) > 1
+	for _, item := range resolved {
+		qDef := item.qDef
+		ans := item.input
+		if qDef.Tier != catalog.TierCore && !catalog.EvaluateTriggerRule(qDef.TriggerRule, ansBefore) {
+			if isBatch && qDef.Tier == catalog.TierMandatoryFollowup {
+				delete(m.answers[params.SessionID], qDef.ID)
+				delete(ansBefore, qDef.ID)
+				continue
+			}
+			return nil, "", false, fmt.Errorf("%w: question %q is not active", ErrValidationFailed, qDef.ID)
+		}
+		if qDef.Tier == catalog.TierAdaptiveFollowup && !slicesContains(s.AISelectedIDs, qDef.ID) {
+			return nil, "", false, fmt.Errorf("%w: adaptive question %q not selected", ErrValidationFailed, qDef.ID)
+		}
+		code, numVal, unit, err := catalog.ValidateAndNormalizeAnswer(qDef, ans.RawAnswerCode, ans.RawNumericValue, ans.Skipped)
+		if err != nil {
+			return nil, "", false, fmt.Errorf("%w: %v", ErrValidationFailed, err)
+		}
+
+		m.answers[params.SessionID][qDef.ID] = CheckinAnswer{
+			ID: id.NewUUID(), SessionID: params.SessionID, QuestionID: qDef.ID,
+			AnswerCode: code, NumericValue: numVal, Unit: unit, Skipped: ans.Skipped,
+			Provenance: SourceSelfReported, AnsweredAt: params.NowUTC,
+		}
+		ansBefore[qDef.ID] = catalog.AnsweredState{
+			QuestionID: qDef.ID, AnswerCode: code, NumericValue: numVal, Unit: unit, Skipped: ans.Skipped,
+		}
 	}
 
 	if params.PruneInvalidFn != nil {
@@ -631,20 +669,19 @@ func TestCheckinConditionalSeverityIdempotencyAndLocaleSwitch(t *testing.T) {
 func TestHybridGeminiAdaptiveSelectorAndFallbacks(t *testing.T) {
 	now := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
 
-	t.Run("Gemini picks adaptive question and NONE stops selection", func(t *testing.T) {
+	t.Run("Gemini picks >2 adaptive questions in a single shot for multi-signal severe case", func(t *testing.T) {
 		callCount := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get(gemini.HeaderAPIKey) != "test-gemini-key" {
 				t.Fatalf("missing x-goog-api-key header")
 			}
 			callCount++
-			choice := catalog.QuestionSleepDisruption
-			if callCount > 1 {
-				choice = catalog.StopSelectionToken
-			}
-			payload := fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"text":"{\"next_question_id\":\"%s\",\"reason_code\":\"SHORT_SLEEP\"}"}]}}]}`, choice)
+			inner := `{"selected_question_ids":["symptomOnset","sleepDisruption","stressSource"],"reason_code":"COOCCURRING_SEVERE_SIGNALS"}`
+			payload, _ := json.Marshal(map[string]any{
+				"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{map[string]any{"text": inner}}}}},
+			})
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(payload))
+			_, _ = w.Write(payload)
 		}))
 		defer srv.Close()
 
@@ -656,12 +693,13 @@ func TestHybridGeminiAdaptiveSelectorAndFallbacks(t *testing.T) {
 		ver := sess.Version
 		var last *CheckinSessionResponse
 		for _, pair := range [][2]string{
-			{catalog.QuestionFeeling, "3"},
+			{catalog.QuestionFeeling, "2"},
 			{catalog.QuestionSleepHours, "4"},
 			{catalog.QuestionSleepQuality, "2"},
-			{catalog.QuestionActivityMinutes, "15"},
-			{catalog.QuestionStress, "4"},
-			{catalog.QuestionSymptom, catalog.SymptomNone},
+			{catalog.QuestionActivityMinutes, "0"},
+			{catalog.QuestionStress, "5"},
+			{catalog.QuestionSymptom, catalog.SymptomHeadache},
+			{catalog.QuestionSeverity, "4"},
 		} {
 			res, err := svc.SubmitAnswer(ctx, actorID, profileID, sess.SessionID, "", SubmitAnswerRequest{
 				QuestionID: pair[0], AnswerCode: strPtr(pair[1]), ExpectedVersion: ver, Locale: "vi",
@@ -672,32 +710,43 @@ func TestHybridGeminiAdaptiveSelectorAndFallbacks(t *testing.T) {
 			ver = res.Version
 			last = res
 		}
-		if callCount != 1 || last.NextQuestion == nil || last.NextQuestion.QuestionID != catalog.QuestionSleepDisruption {
-			t.Fatalf("expected Gemini to select sleepDisruption, got calls=%d next=%+v", callCount, last.NextQuestion)
+		if callCount != 1 || len(last.FollowupQuestions) != 3 {
+			t.Fatalf("expected 1 Gemini call returning 3 followups, got calls=%d followups=%d", callCount, len(last.FollowupQuestions))
 		}
-		if last.SelectorSource != catalog.SelectorSourceGemini || last.PromptVersion != catalog.PromptVersionCheckinSelectorV1 {
-			t.Fatalf("expected GEMINI audit metadata, got source=%s prompt=%s", last.SelectorSource, last.PromptVersion)
+		if last.SelectorSource != catalog.SelectorSourceGemini || last.PromptVersion != catalog.PromptVersionCheckinSelectorV2 {
+			t.Fatalf("expected GEMINI v2 audit metadata, got source=%s prompt=%s", last.SelectorSource, last.PromptVersion)
 		}
 
-		// Answer sleepDisruption -> Gemini returns NONE -> session becomes ready_for_review
-		afterAI, err := svc.SubmitAnswer(ctx, actorID, profileID, sess.SessionID, "", SubmitAnswerRequest{
-			QuestionID: catalog.QuestionSleepDisruption, AnswerCode: strPtr("woke_up_mid_night"), ExpectedVersion: ver, Locale: "vi",
-		})
-		if err != nil {
-			t.Fatalf("answer sleepDisruption failed: %v", err)
+		// Answer all 3 followups one by one -> Gemini must NOT be called a second time
+		for _, ans := range [][2]string{
+			{catalog.QuestionSymptomOnset, "morning"},
+			{catalog.QuestionSleepDisruption, "woke_up_mid_night"},
+			{catalog.QuestionStressSource, "work_study"},
+		} {
+			res, err := svc.SubmitAnswer(ctx, actorID, profileID, sess.SessionID, "", SubmitAnswerRequest{
+				QuestionID: ans[0], AnswerCode: strPtr(ans[1]), ExpectedVersion: ver, Locale: "vi",
+			})
+			if err != nil {
+				t.Fatalf("answer %s failed: %v", ans[0], err)
+			}
+			ver = res.Version
+			last = res
 		}
-		if !afterAI.ReadyForReview || afterAI.NextQuestion != nil {
-			t.Fatalf("expected ready_for_review=true after Gemini NONE, got ready=%v next=%+v", afterAI.ReadyForReview, afterAI.NextQuestion)
+		if callCount != 1 {
+			t.Fatalf("expected single-shot Gemini selection (1 call total), got %d", callCount)
 		}
-		if afterAI.SelectorSource != catalog.SelectorSourceGemini || afterAI.AIModelVersion != "gemini-2.5-flash" {
-			t.Fatalf("expected GEMINI audit metadata preserved on completion, got source=%s model=%s", afterAI.SelectorSource, afterAI.AIModelVersion)
+		if !last.ReadyForReview || last.NextQuestion != nil {
+			t.Fatalf("expected ready_for_review=true after answering selected followups, got ready=%v next=%+v", last.ReadyForReview, last.NextQuestion)
+		}
+		if last.SelectorSource != catalog.SelectorSourceGemini || last.AIModelVersion != "gemini-2.5-flash" {
+			t.Fatalf("expected GEMINI audit metadata preserved on completion, got source=%s model=%s", last.SelectorSource, last.AIModelVersion)
 		}
 	})
 
-	t.Run("Gemini returning out-of-allowlist ID safely falls back to rule", func(t *testing.T) {
+	t.Run("Gemini returning out-of-allowlist ID safely falls back to clinical priority rule", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"next_question_id\":\"inventedFakeQuestion\",\"reason_code\":\"BAD\"}"}]}}]}`))
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"selected_question_ids\":[\"inventedFakeQuestion\"],\"reason_code\":\"BAD\"}"}]}}]}`))
 		}))
 		defer srv.Close()
 
@@ -725,10 +774,90 @@ func TestHybridGeminiAdaptiveSelectorAndFallbacks(t *testing.T) {
 			ver = res.Version
 			last = res
 		}
-		if last.SelectorSource != catalog.SelectorSourceRuleFallback || last.NextQuestion == nil || last.NextQuestion.QuestionID != catalog.QuestionSleepDisruption {
-			t.Fatalf("expected RULE_FALLBACK to sleepDisruption, got source=%s next=%+v", last.SelectorSource, last.NextQuestion)
+		if last.SelectorSource != catalog.SelectorSourceRuleFallback || len(last.FollowupQuestions) < 2 {
+			t.Fatalf("expected RULE_FALLBACK selecting sleepDisruption + stressSource, got source=%s followups=%d", last.SelectorSource, len(last.FollowupQuestions))
 		}
 	})
+}
+
+func TestCheckinBatchAnswersAndSingleShotGemini(t *testing.T) {
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	callCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		callCount++
+		inner := `{"selected_question_ids":["symptomOnset","symptomContext","sleepDisruption"],"reason_code":"MULTI_SIGNAL_TRIAGE"}`
+		payload, _ := json.Marshal(map[string]any{
+			"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{map[string]any{"text": inner}}}}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	client := gemini.NewClient("test-gemini-key", "gemini-2.5-flash", srv.URL, 2*time.Second)
+	svc, actorID, profileID := setupHealthService(now, catalog.NewHybridAdaptiveQuestionSelector(client))
+	ctx := context.Background()
+
+	sess, err := svc.CreateCheckinSession(ctx, actorID, profileID, "batch-create", "vi")
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	if len(sess.AnchorQuestions) != 7 {
+		t.Fatalf("expected 7 anchor questions (6 core + severity with show_when), got %d", len(sess.AnchorQuestions))
+	}
+	if sess.AnchorQuestions[6].ShowWhen == nil {
+		t.Fatalf("expected severity anchor question to carry show_when trigger rule")
+	}
+
+	// Duplicate question_id in the same batch must be rejected with ErrValidationFailed
+	if _, err := svc.SubmitAnswersBatch(ctx, actorID, profileID, sess.SessionID, "dup-batch", SubmitBatchAnswersRequest{
+		ExpectedVersion: sess.Version,
+		Locale:          "vi",
+		Answers: []BatchAnswerItem{
+			{QuestionID: catalog.QuestionFeeling, AnswerCode: strPtr("4")},
+			{QuestionID: catalog.QuestionFeeling, AnswerCode: strPtr("2")},
+		},
+	}); !errors.Is(err, ErrValidationFailed) {
+		t.Fatalf("expected ErrValidationFailed for duplicate question_id in batch, got %v", err)
+	}
+
+	// Batch 1: submit all 7 anchor answers (including severity even if placed before symptom in slice!)
+	batch1, err := svc.SubmitAnswersBatch(ctx, actorID, profileID, sess.SessionID, "batch-1", SubmitBatchAnswersRequest{
+		ExpectedVersion: sess.Version,
+		Locale:          "vi",
+		Answers: []BatchAnswerItem{
+			{QuestionID: catalog.QuestionSeverity, AnswerCode: strPtr("4")},
+			{QuestionID: catalog.QuestionFeeling, AnswerCode: strPtr("2")},
+			{QuestionID: catalog.QuestionSleepHours, AnswerCode: strPtr("4")},
+			{QuestionID: catalog.QuestionSleepQuality, AnswerCode: strPtr("2")},
+			{QuestionID: catalog.QuestionActivityMinutes, AnswerCode: strPtr("0")},
+			{QuestionID: catalog.QuestionStress, AnswerCode: strPtr("4")},
+			{QuestionID: catalog.QuestionSymptom, AnswerCode: strPtr(catalog.SymptomHeadache)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch 1 failed: %v", err)
+	}
+	if callCount != 1 || batch1.Version != 2 || len(batch1.FollowupQuestions) != 3 || batch1.ReadyForReview {
+		t.Fatalf("unexpected batch 1 state: calls=%d ver=%d followups=%d ready=%v", callCount, batch1.Version, len(batch1.FollowupQuestions), batch1.ReadyForReview)
+	}
+
+	// Batch 2: submit all 3 follow-up answers in 1 call -> 0 extra Gemini calls -> ready_for_review = true
+	batch2, err := svc.SubmitAnswersBatch(ctx, actorID, profileID, sess.SessionID, "batch-2", SubmitBatchAnswersRequest{
+		ExpectedVersion: batch1.Version,
+		Locale:          "vi",
+		Answers: []BatchAnswerItem{
+			{QuestionID: catalog.QuestionSymptomOnset, AnswerCode: strPtr("morning")},
+			{QuestionID: catalog.QuestionSymptomContext, AnswerCode: strPtr("during_stress")},
+			{QuestionID: catalog.QuestionSleepDisruption, AnswerCode: strPtr("woke_up_mid_night")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch 2 failed: %v", err)
+	}
+	if callCount != 1 || batch2.Version != 3 || !batch2.ReadyForReview || len(batch2.FollowupQuestions) != 0 {
+		t.Fatalf("unexpected batch 2 state: calls=%d ver=%d followups=%d ready=%v", callCount, batch2.Version, len(batch2.FollowupQuestions), batch2.ReadyForReview)
+	}
 }
 
 func TestAllSkippedCheckinCreatesNoHealthRecord(t *testing.T) {
@@ -884,6 +1013,32 @@ func TestHandlerRoutesHTTPCheckinFlow(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 from POST /check-ins, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var created struct {
+		Data CheckinSessionResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode POST /check-ins failed: %v", err)
+	}
+	batchBody, _ := json.Marshal(SubmitBatchAnswersRequest{
+		ExpectedVersion: created.Data.Version,
+		Locale:          "en",
+		Answers: []BatchAnswerItem{
+			{QuestionID: catalog.QuestionFeeling, AnswerCode: strPtr("4")},
+			{QuestionID: catalog.QuestionSleepHours, AnswerCode: strPtr("7")},
+			{QuestionID: catalog.QuestionSleepQuality, AnswerCode: strPtr("4")},
+			{QuestionID: catalog.QuestionActivityMinutes, AnswerCode: strPtr("30")},
+			{QuestionID: catalog.QuestionStress, AnswerCode: strPtr("2")},
+			{QuestionID: catalog.QuestionSymptom, AnswerCode: strPtr(catalog.SymptomNone)},
+		},
+	})
+	batchReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/profiles/%s/check-ins/%s/answers/batch", profileID, created.Data.SessionID), bytes.NewReader(batchBody))
+	batchReq.Header.Set("Content-Type", "application/json")
+	batchRec := httptest.NewRecorder()
+	router.ServeHTTP(batchRec, batchReq)
+	if batchRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from POST /answers/batch, got %d: %s", batchRec.Code, batchRec.Body.String())
 	}
 }
 

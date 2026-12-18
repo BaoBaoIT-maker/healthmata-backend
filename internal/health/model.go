@@ -23,11 +23,12 @@ const (
 
 	SourceSelfReported = "SELF_REPORTED"
 
-	OperationScopeHealth           = "HEALTH"
-	CommandCreateCheckinSession    = "CREATE_CHECKIN_SESSION"
-	CommandSubmitCheckinAnswer     = "SUBMIT_CHECKIN_ANSWER"
-	CommandSubmitCheckinSession    = "SUBMIT_CHECKIN_SESSION"
-	CommandCreateHealthMeasurement = "CREATE_HEALTH_MEASUREMENT"
+	OperationScopeHealth             = "HEALTH"
+	CommandCreateCheckinSession      = "CREATE_CHECKIN_SESSION"
+	CommandSubmitCheckinAnswer       = "SUBMIT_CHECKIN_ANSWER"
+	CommandSubmitCheckinAnswersBatch = "SUBMIT_CHECKIN_ANSWERS_BATCH"
+	CommandSubmitCheckinSession      = "SUBMIT_CHECKIN_SESSION"
+	CommandCreateHealthMeasurement   = "CREATE_HEALTH_MEASUREMENT"
 )
 
 // MetricSpec defines canonical unit and physiological value bounds for a manual metric.

@@ -58,6 +58,7 @@ type Service interface {
 	CreateCheckinSession(ctx context.Context, actorID, profileID, idempotencyKey, loc string) (*CheckinSessionResponse, error)
 	GetCheckinSession(ctx context.Context, actorID, profileID, sessionID, loc string) (*CheckinSessionResponse, error)
 	SubmitAnswer(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, req SubmitAnswerRequest) (*CheckinSessionResponse, error)
+	SubmitAnswersBatch(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, req SubmitBatchAnswersRequest) (*CheckinSessionResponse, error)
 	SubmitCheckin(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, req SubmitCheckinRequest) (*SubmitCheckinResponse, error)
 	CreateMeasurement(ctx context.Context, actorID, profileID, idempotencyKey string, req CreateMeasurementRequest) (*HealthRecordItem, error)
 	ListHealthRecords(ctx context.Context, actorID, profileID string, recordType, metricType, fromStr, toStr, cursor string, limit int) (*HealthRecordListResponse, error)
@@ -191,8 +192,23 @@ func (s *serviceImpl) buildSessionResponse(bank *catalog.QuestionBank, detail *C
 	}
 
 	var nextQ *catalog.LocalizedQuestion
+	var anchorQuestions []catalog.LocalizedQuestion
+	var followupQuestions []catalog.LocalizedQuestion
 	ready := false
 	if detail.Session.Status == SessionStatusDraft {
+		for _, q := range bank.Questions {
+			if q.Tier == catalog.TierCore || q.Tier == catalog.TierMandatoryFollowup {
+				anchorQuestions = append(anchorQuestions, q.Localize(normLoc))
+			}
+		}
+		for _, q := range active {
+			if _, ok := answeredMap[q.ID]; ok {
+				continue
+			}
+			if q.Tier == catalog.TierMandatoryFollowup || q.Tier == catalog.TierAdaptiveFollowup {
+				followupQuestions = append(followupQuestions, q.Localize(normLoc))
+			}
+		}
 		if readyOverride != nil {
 			ready = *readyOverride
 			if nextOverride != nil {
@@ -228,6 +244,8 @@ func (s *serviceImpl) buildSessionResponse(bank *catalog.QuestionBank, detail *C
 		AIModelVersion:       detail.Session.AIModelVersion,
 		PromptVersion:        detail.Session.PromptVersion,
 		NextQuestion:         nextQ,
+		AnchorQuestions:      anchorQuestions,
+		FollowupQuestions:    followupQuestions,
 		Answers:              summaries,
 		ReportedAt:           detail.Session.ReportedAt,
 	}
@@ -341,6 +359,55 @@ func (s *serviceImpl) loadRecentProfileContext(ctx context.Context, profileID st
 }
 
 func (s *serviceImpl) SubmitAnswer(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, req SubmitAnswerRequest) (*CheckinSessionResponse, error) {
+	qID := strings.TrimSpace(req.QuestionID)
+	payloadHash := hashPayload(struct {
+		SessionID       string   `json:"session_id"`
+		QuestionID      string   `json:"question_id"`
+		AnswerCode      *string  `json:"answer_code"`
+		NumericValue    *float64 `json:"numeric_value"`
+		Skipped         bool     `json:"skipped"`
+		ExpectedVersion int      `json:"expected_version"`
+	}{
+		SessionID:       strings.TrimSpace(sessionID),
+		QuestionID:      qID,
+		AnswerCode:      req.AnswerCode,
+		NumericValue:    req.NumericValue,
+		Skipped:         req.Skipped,
+		ExpectedVersion: req.ExpectedVersion,
+	})
+	return s.submitAnswersInternal(ctx, actorID, profileID, sessionID, idempotencyKey, req.ExpectedVersion, req.Locale, CommandSubmitCheckinAnswer, payloadHash, []AnswerInput{
+		{
+			QuestionID:      qID,
+			RawAnswerCode:   req.AnswerCode,
+			RawNumericValue: req.NumericValue,
+			Skipped:         req.Skipped,
+		},
+	})
+}
+
+func (s *serviceImpl) SubmitAnswersBatch(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, req SubmitBatchAnswersRequest) (*CheckinSessionResponse, error) {
+	inputs := make([]AnswerInput, 0, len(req.Answers))
+	for _, it := range req.Answers {
+		inputs = append(inputs, AnswerInput{
+			QuestionID:      strings.TrimSpace(it.QuestionID),
+			RawAnswerCode:   it.AnswerCode,
+			RawNumericValue: it.NumericValue,
+			Skipped:         it.Skipped,
+		})
+	}
+	payloadHash := hashPayload(struct {
+		SessionID       string            `json:"session_id"`
+		Answers         []BatchAnswerItem `json:"answers"`
+		ExpectedVersion int               `json:"expected_version"`
+	}{
+		SessionID:       strings.TrimSpace(sessionID),
+		Answers:         req.Answers,
+		ExpectedVersion: req.ExpectedVersion,
+	})
+	return s.submitAnswersInternal(ctx, actorID, profileID, sessionID, idempotencyKey, req.ExpectedVersion, req.Locale, CommandSubmitCheckinAnswersBatch, payloadHash, inputs)
+}
+
+func (s *serviceImpl) submitAnswersInternal(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, expectedVersion int, loc, cmdType, payloadHash string, inputs []AnswerInput) (*CheckinSessionResponse, error) {
 	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
 	if err != nil {
 		return nil, mapAuthzError(err)
@@ -354,34 +421,15 @@ func (s *serviceImpl) SubmitAnswer(ctx context.Context, actorID, profileID, sess
 		return nil, err
 	}
 
-	qID := strings.TrimSpace(req.QuestionID)
 	nowUTC := s.nowFn()
-	payloadHash := hashPayload(struct {
-		SessionID       string   `json:"session_id"`
-		QuestionID      string   `json:"question_id"`
-		AnswerCode      *string  `json:"answer_code"`
-		NumericValue    *float64 `json:"numeric_value"`
-		Skipped         bool     `json:"skipped"`
-		ExpectedVersion int      `json:"expected_version"`
-	}{
-		SessionID:       validSessionID,
-		QuestionID:      qID,
-		AnswerCode:      req.AnswerCode,
-		NumericValue:    req.NumericValue,
-		Skipped:         req.Skipped,
-		ExpectedVersion: req.ExpectedVersion,
-	})
-
 	var cachedBank *catalog.QuestionBank
-	detail, opID, replayed, err := s.repo.UpsertCheckinAnswerTx(ctx, UpsertAnswerTxParams{
+	detail, opID, replayed, err := s.repo.UpsertCheckinAnswersTx(ctx, UpsertAnswersTxParams{
 		ProfileID:       access.ProfileID,
 		ActorID:         actorID,
 		SessionID:       validSessionID,
-		ExpectedVersion: req.ExpectedVersion,
-		QuestionID:      qID,
-		RawAnswerCode:   req.AnswerCode,
-		RawNumericValue: req.NumericValue,
-		Skipped:         req.Skipped,
+		ExpectedVersion: expectedVersion,
+		Answers:         inputs,
+		CommandType:     cmdType,
 		LoadBankFn: func(ctx context.Context, version string) (*catalog.QuestionBank, error) {
 			b, loadErr := s.loadBank(ctx, version)
 			if loadErr == nil {
@@ -424,7 +472,7 @@ func (s *serviceImpl) SubmitAnswer(ctx context.Context, actorID, profileID, sess
 		}
 	}
 	if replayed {
-		return s.buildSessionResponse(cachedBank, detail, opID, req.Locale, nil, nil), nil
+		return s.buildSessionResponse(cachedBank, detail, opID, loc, nil, nil), nil
 	}
 
 	// Run question selection outside DB transaction so external Gemini calls never hold row locks.
@@ -444,10 +492,14 @@ func (s *serviceImpl) SubmitAnswer(ctx context.Context, actorID, profileID, sess
 	}
 
 	decision := s.selector.SelectNext(ctx, cachedBank, answeredAfter, detail.Session.AISelectedIDs, detail.Session.AICompleted, recentCtx)
-	if decision.SelectedAdaptiveID != "" || decision.AICompleted != detail.Session.AICompleted {
+	selectedBatch := decision.SelectedAdaptiveIDs
+
+	if len(selectedBatch) > 0 || decision.AICompleted != detail.Session.AICompleted {
 		nextSelected := append([]string(nil), detail.Session.AISelectedIDs...)
-		if decision.SelectedAdaptiveID != "" && !slices.Contains(nextSelected, decision.SelectedAdaptiveID) {
-			nextSelected = append(nextSelected, decision.SelectedAdaptiveID)
+		for _, sid := range selectedBatch {
+			if sid != "" && !slices.Contains(nextSelected, sid) {
+				nextSelected = append(nextSelected, sid)
+			}
 		}
 		activeNow := s.selector.ActiveQuestions(cachedBank, answeredAfter, nextSelected)
 		nextOrder := make([]string, 0, len(activeNow))
@@ -470,18 +522,19 @@ func (s *serviceImpl) SubmitAnswer(ctx context.Context, actorID, profileID, sess
 		if err := s.repo.UpdateSessionAISelection(
 			ctx, access.ProfileID, validSessionID, nextSelected, nextOrder,
 			decision.AICompleted, source, modelVer, promptVer, nowUTC,
-		); err == nil {
-			detail.Session.AISelectedIDs = nextSelected
-			detail.Session.QuestionOrder = nextOrder
-			detail.Session.AICompleted = decision.AICompleted
-			detail.Session.SelectorSource = source
-			detail.Session.AIModelVersion = modelVer
-			detail.Session.PromptVersion = promptVer
+		); err != nil {
+			return nil, fmt.Errorf("persist AI question selection: %w", err)
 		}
+		detail.Session.AISelectedIDs = nextSelected
+		detail.Session.QuestionOrder = nextOrder
+		detail.Session.AICompleted = decision.AICompleted
+		detail.Session.SelectorSource = source
+		detail.Session.AIModelVersion = modelVer
+		detail.Session.PromptVersion = promptVer
 	}
 
 	ready := decision.ReadyForReview
-	return s.buildSessionResponse(cachedBank, detail, opID, req.Locale, decision.NextQuestion, &ready), nil
+	return s.buildSessionResponse(cachedBank, detail, opID, loc, decision.NextQuestion, &ready), nil
 }
 
 func parseOptionalTimestamp(raw *string, nowUTC time.Time) (time.Time, error) {
