@@ -1924,9 +1924,60 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
 - **Method:** `GET`
 - **Route:** `https://healthmata-api.onrender.com/api/v1/family/overview`
 - **Headers:** `Authorization: Bearer <access_token>`
+- **Request Body:** Không có.
 - **Response `200 OK` (`FAMILY_OVERVIEW_FOUND`):**
-  - Trả 4 mảng: `shared_by_me[]`, `shared_with_me[]`, `sent_invitations[]` (`PENDING`/`ACCEPTED` còn hạn), `received_invitations[]` (tự khớp theo email tài khoản đang đăng nhập).
-  - Trong `sent_invitations[]`, khi lời mời ở trạng thái `ACCEPTED`, có sẵn **`claimed_by_name`** và **`claimed_by_email_masked`** để chủ hồ sơ đối chiếu ở màn `s09`.
+  ```json
+  {
+    "success": true,
+    "data": {
+      "shared_by_me": [
+        {
+          "grant_id": "943e34eb-4caa-473c-b236-d000da94c4c0",
+          "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+          "profile_name": "Ngọc Mai",
+          "owner_account_id": "11111111-1111-4111-8111-111111111111",
+          "owner_name": "Ngọc Mai",
+          "grantee_account_id": "22222222-2222-4222-8222-222222222222",
+          "grantee_name": "Caregiver Minh",
+          "grantee_email_masked": "c***@example.com",
+          "direction": "OUTGOING",
+          "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+          "status": "ACTIVE",
+          "version": 1,
+          "activated_at": "2026-12-28T09:00:00Z",
+          "updated_at": "2026-12-28T09:00:00Z"
+        }
+      ],
+      "shared_with_me": [],
+      "sent_invitations": [
+        {
+          "invitation_id": "c06423db-d2b4-4351-a1b3-8d04cb4453fa",
+          "invite_code": "HM-EAZARWQ7",
+          "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+          "profile_name": "Ngọc Mai",
+          "inviter_name": "Ngọc Mai",
+          "recipient_name": "Minh",
+          "recipient_email_masked": "c***@example.com",
+          "claimed_by_name": "Caregiver Minh",
+          "claimed_by_email_masked": "c***@example.com",
+          "direction": "OUTGOING",
+          "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+          "status": "ACCEPTED",
+          "version": 2,
+          "expires_at": "2027-01-04T09:00:00Z",
+          "accepted_at": "2026-12-28T08:55:00Z",
+          "created_at": "2026-12-28T08:50:00Z",
+          "updated_at": "2026-12-28T08:55:00Z"
+        }
+      ],
+      "received_invitations": []
+    },
+    "message": "FAMILY_OVERVIEW_FOUND"
+  }
+  ```
+  > *(Ghi chú: `sent_invitations[]` và `received_invitations[]` chỉ trả các lời mời `PENDING` / `ACCEPTED` **còn hạn**. Khi `status == "ACCEPTED"`, chủ hồ sơ dùng `claimed_by_name` & `claimed_by_email_masked` để đối chiếu đúng người nhận ở màn `s09`.)*
+
+---
 
 ### 1.2. Tạo Lời mời 2 bước (`s07` → `s07-share`)
 - **Method:** `POST`
@@ -1946,7 +1997,12 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
     }
   }
   ```
-- **Validate DTO:** `recipient_email` chuẩn hóa chữ thường, không nhận dạng `"Tên <email>"` hay domain thiếu TLD (`@localhost`), tối đa 255 bytes; email chưa đăng ký tài khoản vẫn trả `201 Created` (chống lộ tài khoản tồn tại). Khi lỗi trả `422 VALIDATION_FAILED` kèm `error.fields` (`recipient_email`, `recipient_name`, `scopes`).
+- **Chi tiết trường Request:**
+  | Trường | Kiểu | Bắt buộc | Quy tắc |
+  | :--- | :---: | :---: | :--- |
+  | `recipient_name` | `string` | Có | Tên gợi nhớ người nhận (`1–100` ký tự, không ký tự điều khiển) |
+  | `recipient_email` | `string` | Có | Email thuần hợp lệ (`<= 255` bytes, domain có TLD `.`, không nhận dạng `"Tên <email>"` hay `@localhost`, không trùng email chủ hồ sơ). Email chưa có tài khoản vẫn trả `201 Created`. |
+  | `scopes` | `object` | Có | 5 cờ boolean `{ schedule, medicine, health, write, edit }`. Phải bật `>= 1` quyền xem; nếu `write`/`edit` = `true` thì `medicine` hoặc `health` phải `true`. |
 - **Response `201 Created` (`FAMILY_INVITATION_CREATED`):**
   ```json
   {
@@ -1954,9 +2010,9 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
     "data": {
       "operation_id": "op_01J...",
       "invitation": {
-        "invitation_id": "inv_01J...",
+        "invitation_id": "c06423db-d2b4-4351-a1b3-8d04cb4453fa",
         "invite_code": "HM-EAZARWQ7",
-        "profile_id": "prof_01J...",
+        "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
         "profile_name": "Ngọc Mai",
         "inviter_name": "Ngọc Mai",
         "recipient_name": "Minh",
@@ -1965,60 +2021,361 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
         "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
         "status": "PENDING",
         "version": 1,
-        "expires_at": "2027-01-04T09:00:00Z"
+        "expires_at": "2027-01-04T09:00:00Z",
+        "created_at": "2026-12-28T08:50:00Z",
+        "updated_at": "2026-12-28T08:50:00Z"
       }
     },
     "message": "FAMILY_INVITATION_CREATED"
   }
   ```
+- **Response lỗi thường gặp (`422 VALIDATION_FAILED`):**
+  ```json
+  {
+    "success": false,
+    "error": {
+      "code": "VALIDATION_FAILED",
+      "message": "validation failed: recipient_email must be a valid bare email address",
+      "request_id": "req_01J...",
+      "fields": { "recipient_email": "VALIDATION_FAILED" }
+    }
+  }
+  ```
+
+---
 
 ### 1.3. Tra cứu Lời mời theo `invite_code` (`s08` — Read-Only)
 - **Method:** `GET`
 - **Route:** `https://healthmata-api.onrender.com/api/v1/family/invitations/{inviteCode}`
 - **Headers:** `Authorization: Bearer <access_token>`
-- **Response `200 OK` (`FAMILY_INVITATION_FOUND`):** Trả `InvitationItem`. Nếu không phải người gửi hoặc đúng email người nhận → `403 ACCESS_DENIED`. Nếu hết hạn → `410 INVITATION_EXPIRED`.
+- **Request Body:** Không có.
+- **Response `200 OK` (`FAMILY_INVITATION_FOUND`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "invitation_id": "c06423db-d2b4-4351-a1b3-8d04cb4453fa",
+      "invite_code": "HM-EAZARWQ7",
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "profile_name": "Ngọc Mai",
+      "inviter_name": "Ngọc Mai",
+      "recipient_name": "Minh",
+      "recipient_email_masked": "c***@example.com",
+      "direction": "INCOMING",
+      "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+      "status": "PENDING",
+      "version": 1,
+      "expires_at": "2027-01-04T09:00:00Z",
+      "created_at": "2026-12-28T08:50:00Z",
+      "updated_at": "2026-12-28T08:50:00Z"
+    },
+    "message": "FAMILY_INVITATION_FOUND"
+  }
+  ```
+- **Lỗi:** `403 ACCESS_DENIED` (người thứ 3 xem trộm mã) | `404 RESOURCE_NOT_FOUND` (sai mã) | `410 INVITATION_EXPIRED` (lời mời `PENDING` đã quá hạn).
 
-### 1.4. Chấp nhận / Từ chối / Kích hoạt / Hủy Lời mời (`s08`, `s09`, `HM-POP-05`)
-Tất cả yêu cầu `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, và body `{ "expected_version": <int >= 1> }`:
-- **Người nhận Chấp nhận (`s08`):** `POST /api/v1/family/invitations/{invitationId}/accept` → `200 OK` (`FAMILY_INVITATION_ACCEPTED`), `status: "ACCEPTED"`, `version: 2`, kèm `claimed_by_name`, `claimed_by_email_masked`.
-- **Người nhận Từ chối:** `POST /api/v1/family/invitations/{invitationId}/decline` → `200 OK` (`FAMILY_INVITATION_DECLINED`), `status: "DECLINED"`.
-- **Chủ hồ sơ Kích hoạt (`s09`):** `POST /api/v1/family/invitations/{invitationId}/activate` (`expected_version: 2`) → `200 OK` (`FAMILY_GRANT_ACTIVATED`), trả về `invitation` (`ACTIVATED`) và **`grant`** (`status: "ACTIVE"`, `version: 1` hoặc nâng `version` tại chỗ nếu đã có grant `ACTIVE`).
-- **Chủ hồ sơ Hủy lời mời:** `POST /api/v1/family/invitations/{invitationId}/cancel` → `200 OK` (`FAMILY_INVITATION_CANCELED`).
+---
+
+### 1.4. Người nhận Chấp nhận Lời mời (`s08` + `HM-POP-05`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/invitations/{invitationId}/accept`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "expected_version": 1
+  }
+  ```
+- **Response `200 OK` (`FAMILY_INVITATION_ACCEPTED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_01J...",
+      "invitation": {
+        "invitation_id": "c06423db-d2b4-4351-a1b3-8d04cb4453fa",
+        "invite_code": "HM-EAZARWQ7",
+        "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "profile_name": "Ngọc Mai",
+        "recipient_name": "Minh",
+        "recipient_email_masked": "c***@example.com",
+        "claimed_by_name": "Caregiver Minh",
+        "claimed_by_email_masked": "c***@example.com",
+        "direction": "INCOMING",
+        "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+        "status": "ACCEPTED",
+        "version": 2,
+        "expires_at": "2027-01-04T09:00:00Z",
+        "accepted_at": "2026-12-28T08:55:00Z",
+        "created_at": "2026-12-28T08:50:00Z",
+        "updated_at": "2026-12-28T08:55:00Z"
+      }
+    },
+    "message": "FAMILY_INVITATION_ACCEPTED"
+  }
+  ```
+
+---
+
+### 1.5. Người nhận Từ chối Lời mời (`s08`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/invitations/{invitationId}/decline`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:** `{ "expected_version": 1 }` *(hoặc `2` nếu từ chối sau khi đã accept)*
+- **Response `200 OK` (`FAMILY_INVITATION_DECLINED`):** Trả `data.operation_id` và `data.invitation` với `"status": "DECLINED"`, `"resolved_at"`, `"version"` tăng thêm `1`.
+
+---
+
+### 1.6. Chủ hồ sơ Xác nhận & Kích hoạt Quyền (`s09`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/invitations/{invitationId}/activate`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "expected_version": 2
+  }
+  ```
+- **Response `200 OK` (`FAMILY_GRANT_ACTIVATED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_01J...",
+      "invitation": {
+        "invitation_id": "c06423db-d2b4-4351-a1b3-8d04cb4453fa",
+        "invite_code": "HM-EAZARWQ7",
+        "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "profile_name": "Ngọc Mai",
+        "recipient_name": "Minh",
+        "recipient_email_masked": "c***@example.com",
+        "claimed_by_name": "Caregiver Minh",
+        "claimed_by_email_masked": "c***@example.com",
+        "direction": "OUTGOING",
+        "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+        "status": "ACTIVATED",
+        "version": 3,
+        "resolved_at": "2026-12-28T09:00:00Z"
+      },
+      "grant": {
+        "grant_id": "943e34eb-4caa-473c-b236-d000da94c4c0",
+        "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "profile_name": "Ngọc Mai",
+        "owner_account_id": "11111111-1111-4111-8111-111111111111",
+        "grantee_account_id": "22222222-2222-4222-8222-222222222222",
+        "grantee_name": "Caregiver Minh",
+        "grantee_email_masked": "c***@example.com",
+        "direction": "OUTGOING",
+        "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+        "status": "ACTIVE",
+        "version": 1,
+        "activated_at": "2026-12-28T09:00:00Z",
+        "updated_at": "2026-12-28T09:00:00Z"
+      }
+    },
+    "message": "FAMILY_GRANT_ACTIVATED"
+  }
+  ```
+
+---
+
+### 1.7. Chủ hồ sơ Hủy Lời mời (`s06`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/invitations/{invitationId}/cancel`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:** `{ "expected_version": 1 }` *(hoặc `2` nếu đang `ACCEPTED`)*
+- **Response `200 OK` (`FAMILY_INVITATION_CANCELED`):** Trả `data.operation_id` và `data.invitation` với `"status": "CANCELED"`. Nếu đã `ACTIVATED` trước đó → `409 RESOURCE_STATE_CONFLICT`.
 
 ---
 
 ## 2. Flow 06 — Chế độ Xem Caregiver (`s05`, `s16`, `s12`, `s15`)
 
-- **`GET /api/v1/profiles` (`s05`):** Tự động trả về cả hồ sơ tự sở hữu (`access_role: "OWNER"`) lẫn hồ sơ được chia sẻ đang `ACTIVE` (`access_role: "CAREGIVER"`, kèm `grant_id`, `grant_version`, `scopes`).
-- **`GET /api/v1/profiles/{profileId}/today` (`s16`):** Trả thêm object `shared_sections`: `{ "schedule": bool, "medicine": bool, "health": bool, "write": bool, "edit": bool }` và **chỉ truy vấn** những phần Caregiver được cấp phép (ẩn hoàn toàn dữ liệu thuốc/số đo nếu cờ tương ứng `false`).
-- **Tạo/Sửa dữ liệu:** Dùng lại toàn bộ API Flow 02, 03, 04 (Medication, Dose Event, Health Check-in/Measurement). Backend tự kiểm tra scope (`WRITE_MEDICINE`, `EDIT_MEDICINE`, `WRITE_HEALTH`, `EDIT_HEALTH`), thiếu quyền trả `403 ACCESS_DENIED`.
+### 2.1. Danh sách Hồ sơ gồm cả Hồ sơ được chia sẻ (`s05`)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`PROFILES_FOUND`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "items": [
+        {
+          "profile_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "owner_account_id": "22222222-2222-4222-8222-222222222222",
+          "display_name": "Hồ sơ của Minh",
+          "timezone": "Asia/Ho_Chi_Minh",
+          "access_role": "OWNER"
+        },
+        {
+          "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+          "owner_account_id": "11111111-1111-4111-8111-111111111111",
+          "display_name": "Ngọc Mai",
+          "timezone": "Asia/Ho_Chi_Minh",
+          "access_role": "CAREGIVER",
+          "grant_id": "943e34eb-4caa-473c-b236-d000da94c4c0",
+          "grant_version": 1,
+          "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false }
+        }
+      ]
+    },
+    "message": "PROFILES_FOUND"
+  }
+  ```
+
+### 2.2. Màn Hôm nay có Lọc Quyền Caregiver (`s16`)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/today`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`TODAY_FOUND`):** Ngoài `items[]`, `health_summary`, `reminder_summary`, response trả thêm object **`shared_sections`**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "date": "2026-12-28",
+      "timezone": "Asia/Ho_Chi_Minh",
+      "shared_sections": {
+        "schedule": true,
+        "medicine": true,
+        "health": true,
+        "write": true,
+        "edit": false
+      },
+      "items": [ ... ],
+      "health_summary": { ... },
+      "reminder_summary": { ... }
+    },
+    "message": "TODAY_FOUND"
+  }
+  ```
+  > *(Nếu `medicine: false` hoặc `health: false`, server không truy vấn phần đó và trả danh sách rỗng/mặc định; Frontend dựa vào `shared_sections` để ẩn tab/nút tương ứng. Ghi/Sửa thuốc & sức khỏe dùng lại toàn bộ endpoint Flow 02–04; thiếu quyền `write`/`edit` trả `403 ACCESS_DENIED`.)*
 
 ---
 
 ## 3. Flow 07 — Quản lý Quyền, Thu hẹp, Thu hồi & Rời đi (`s17`, `s17-reduce`, `HM-POP-06`, `QA-02A`)
 
-### 3.1. Chi tiết Grant & Lịch sử thay đổi (`s17`)
+### 3.1. Chi tiết Grant & Lịch sử Thay đổi (`s17`)
 - **Method:** `GET`
 - **Route:** `https://healthmata-api.onrender.com/api/v1/family/grants/{grantId}`
-- **Response `200 OK` (`FAMILY_GRANT_FOUND`):** Trả `{ "grant": {...}, "revisions": [...] }` (chỉ Owner hoặc Grantee xem được).
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`FAMILY_GRANT_FOUND`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "grant": {
+        "grant_id": "943e34eb-4caa-473c-b236-d000da94c4c0",
+        "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "profile_name": "Ngọc Mai",
+        "owner_account_id": "11111111-1111-4111-8111-111111111111",
+        "owner_name": "Ngọc Mai",
+        "grantee_account_id": "22222222-2222-4222-8222-222222222222",
+        "grantee_name": "Caregiver Minh",
+        "grantee_email_masked": "c***@example.com",
+        "direction": "OUTGOING",
+        "scopes": { "schedule": true, "medicine": true, "health": false, "write": false, "edit": false },
+        "status": "ACTIVE",
+        "version": 2,
+        "activated_at": "2026-12-28T09:00:00Z",
+        "updated_at": "2026-12-28T09:05:00Z"
+      },
+      "revisions": [
+        {
+          "revision_id": "rev_02...",
+          "grant_id": "943e34eb-4caa-473c-b236-d000da94c4c0",
+          "version": 2,
+          "action": "REDUCED",
+          "actor_account_id": "11111111-1111-4111-8111-111111111111",
+          "previous_scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+          "new_scopes": { "schedule": true, "medicine": true, "health": false, "write": false, "edit": false },
+          "created_at": "2026-12-28T09:05:00Z"
+        }
+      ]
+    },
+    "message": "FAMILY_GRANT_FOUND"
+  }
+  ```
 
 ### 3.2. Thu hẹp quyền ngay lập tức (`s17-reduce`)
 - **Method:** `PATCH`
 - **Route:** `https://healthmata-api.onrender.com/api/v1/family/grants/{grantId}/reduce`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
 - **Request Body:**
   ```json
   {
     "expected_version": 1,
-    "scopes": { "schedule": true, "medicine": true, "health": false, "write": false, "edit": false }
+    "scopes": {
+      "schedule": true,
+      "medicine": true,
+      "health": false,
+      "write": false,
+      "edit": false
+    }
   }
   ```
   > *(Chỉ được giữ nguyên hoặc tắt bớt cờ; nếu bật thêm cờ mới sẽ trả `422 VALIDATION_FAILED`. Muốn cấp thêm quyền phải gửi lời mời mới ở `s07`.)*
-- **Response `200 OK` (`FAMILY_GRANT_REDUCED`):** Trả `grant` với `version` tăng lên `2`.
+- **Response `200 OK` (`FAMILY_GRANT_REDUCED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_01J...",
+      "grant": {
+        "grant_id": "943e34eb-4caa-473c-b236-d000da94c4c0",
+        "direction": "OUTGOING",
+        "scopes": { "schedule": true, "medicine": true, "health": false, "write": false, "edit": false },
+        "status": "ACTIVE",
+        "version": 2,
+        "updated_at": "2026-12-28T09:05:00Z"
+      }
+    },
+    "message": "FAMILY_GRANT_REDUCED"
+  }
+  ```
 
-### 3.3. Thu hồi quyền (`s17` + `HM-POP-06`) & Caregiver Tự rời đi
-- **Chủ hồ sơ Thu hồi:** `POST /api/v1/family/grants/{grantId}/revoke` với `{ "expected_version": <int> }` → `200 OK` (`FAMILY_GRANT_REVOKED`, `status: "REVOKED"`).
-- **Caregiver Tự rời đi:** `POST /api/v1/family/grants/{grantId}/leave` với `{ "expected_version": <int> }` → `200 OK` (`FAMILY_GRANT_LEFT`, `status: "LEFT"`).
-- **Hiệu lực tức thì (`QA-02A`):** Ngay sau khi `REVOKED` hoặc `LEFT`, mọi request của Caregiver tới `/profiles/{profileId}/*` hoặc `/operations/{operationId}` của hồ sơ đó lập tức bị chặn với `403 ACCESS_DENIED`.
+### 3.3. Chủ hồ sơ Thu hồi quyền (`s17` + `HM-POP-06`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/grants/{grantId}/revoke`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:** `{ "expected_version": 2 }`
+- **Response `200 OK` (`FAMILY_GRANT_REVOKED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_01J...",
+      "grant": {
+        "grant_id": "943e34eb-4caa-473c-b236-d000da94c4c0",
+        "direction": "OUTGOING",
+        "scopes": { "schedule": false, "medicine": false, "health": false, "write": false, "edit": false },
+        "status": "REVOKED",
+        "version": 3,
+        "revoked_at": "2026-12-28T09:10:00Z",
+        "updated_at": "2026-12-28T09:10:00Z"
+      }
+    },
+    "message": "FAMILY_GRANT_REVOKED"
+  }
+  ```
+
+### 3.4. Caregiver Tự rời đi (`s17`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/grants/{grantId}/leave`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:** `{ "expected_version": 2 }`
+- **Response `200 OK` (`FAMILY_GRANT_LEFT`):** Giống `/revoke`, với `"direction": "INCOMING"` và `"status": "LEFT"`.
+- **Hiệu lực tức thì (`QA-02A`):** Ngay sau khi `REVOKED` hoặc `LEFT`, mọi request của Caregiver tới `/profiles/{profileId}/*` hoặc `/operations/{operationId}` của hồ sơ đó lập tức trả về:
+  ```json
+  {
+    "success": false,
+    "error": {
+      "code": "ACCESS_DENIED",
+      "message": "access denied for profile",
+      "request_id": "req_01J..."
+    }
+  }
+  ```
 
 ---
 
