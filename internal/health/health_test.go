@@ -472,6 +472,18 @@ func (m *memHealthRepo) AmendMeasurementTx(_ context.Context, patch AmendMeasure
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if patch.IdempotencyKey != "" {
+		k := patch.ActorID + "|" + patch.IdempotencyKey
+		if op, ok := m.operations[k]; ok {
+			if op.payloadHash != patch.PayloadHash {
+				return nil, ErrOperationKeyReused
+			}
+			var cached HealthRecord
+			_ = json.Unmarshal(op.raw, &cached)
+			return &cached, nil
+		}
+	}
+
 	cur, ok := m.records[patch.RecordID]
 	if !ok || cur.ProfileID != patch.ProfileID || cur.IsDeleted {
 		return nil, ErrNotFound
@@ -537,6 +549,13 @@ func (m *memHealthRepo) AmendMeasurementTx(_ context.Context, patch AmendMeasure
 		Reason:          patch.Reason,
 		CreatedAt:       patch.NowUTC,
 	}}, m.revisions[patch.RecordID]...)
+	if patch.IdempotencyKey != "" {
+		raw, _ := json.Marshal(cur)
+		m.operations[patch.ActorID+"|"+patch.IdempotencyKey] = memOperation{
+			payloadHash: patch.PayloadHash,
+			raw:         raw,
+		}
+	}
 	return &cur, nil
 }
 
@@ -922,7 +941,7 @@ func TestMeasurementValidationAndImmutableRevisions(t *testing.T) {
 	}
 
 	newSys := 118.0
-	amended, err := svc.AmendMeasurement(ctx, actorID, profileID, created.ID, AmendMeasurementRequest{
+	amended, err := svc.AmendMeasurement(ctx, actorID, profileID, created.ID, "idem-amend-1", AmendMeasurementRequest{
 		ExpectedVersion: created.Version, ValuePrimary: &newSys, Reason: "re-measured",
 	})
 	if err != nil {
@@ -938,6 +957,24 @@ func TestMeasurementValidationAndImmutableRevisions(t *testing.T) {
 	}
 	if len(detail.Revisions) != 1 || detail.Revisions[0].Version != 2 {
 		t.Fatalf("expected 1 immutable revision, got %+v", detail.Revisions)
+	}
+
+	// Idempotent replay with same key & payload returns version 2 without creating a duplicate revision.
+	replayed, err := svc.AmendMeasurement(ctx, actorID, profileID, created.ID, "idem-amend-1", AmendMeasurementRequest{
+		ExpectedVersion: created.Version, ValuePrimary: &newSys, Reason: "re-measured",
+	})
+	if err != nil {
+		t.Fatalf("idempotent amend replay failed: %v", err)
+	}
+	if replayed.Version != 2 || *replayed.ValuePrimary != 118.0 {
+		t.Fatalf("unexpected replayed amend record: %+v", replayed)
+	}
+	// Reusing the same key with a different payload must return ErrOperationKeyReused.
+	diffSys := 125.0
+	if _, err := svc.AmendMeasurement(ctx, actorID, profileID, created.ID, "idem-amend-1", AmendMeasurementRequest{
+		ExpectedVersion: created.Version, ValuePrimary: &diffSys, Reason: "different",
+	}); !errors.Is(err, ErrOperationKeyReused) {
+		t.Fatalf("expected ErrOperationKeyReused on key reuse with different payload, got %v", err)
 	}
 }
 

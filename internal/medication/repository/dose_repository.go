@@ -3,16 +3,15 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"healthmata/internal/medication/dto"
 	mederrors "healthmata/internal/medication/errors"
 	"healthmata/internal/medication/model"
+	"healthmata/pkg/pagination"
 )
 
 // TodayOccurrenceRow holds a joined occurrence, its schedule revision snapshot, and its latest dose event.
@@ -109,25 +108,16 @@ func ReportStatusForOccurrence(status string) string {
 
 // EncodeHistoryCursor encodes (recorded_at, event_id) into an opaque URL-safe cursor.
 func EncodeHistoryCursor(recordedAt time.Time, eventID string) string {
-	raw := fmt.Sprintf("%s|%s", recordedAt.UTC().Format(time.RFC3339Nano), eventID)
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+	return pagination.EncodeTimeUUIDCursor(recordedAt, eventID)
 }
 
 // DecodeHistoryCursor decodes an opaque cursor back into (recorded_at, event_id).
 func DecodeHistoryCursor(cursor string) (*time.Time, string, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	ts, eventID, err := pagination.DecodeTimeUUIDCursor(cursor)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: invalid cursor", mederrors.ErrValidationFailed)
+		return nil, "", fmt.Errorf("%w: %v", mederrors.ErrValidationFailed, err)
 	}
-	parts := strings.SplitN(string(decoded), "|", 2)
-	if len(parts) != 2 || !model.IsValidUUID(parts[1]) {
-		return nil, "", fmt.Errorf("%w: invalid cursor", mederrors.ErrValidationFailed)
-	}
-	ts, err := time.Parse(time.RFC3339Nano, parts[0])
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: invalid cursor timestamp", mederrors.ErrValidationFailed)
-	}
-	return &ts, parts[1], nil
+	return ts, eventID, nil
 }
 
 func (r *pgMedicationRepository) ListTodayOccurrences(ctx context.Context, profileID string, startUTC, endUTC time.Time) ([]TodayOccurrenceRow, error) {
@@ -135,7 +125,7 @@ func (r *pgMedicationRepository) ListTodayOccurrences(ctx context.Context, profi
 		SELECT
 			o.id, o.schedule_id, o.schedule_version, o.profile_id, o.scheduled_at, o.timezone, o.status, o.version, o.created_at,
 			sr.medication_name, COALESCE(sr.instructions, ''),
-			ce.id, ce.occurrence_id, ce.profile_id, ce.operation_id, ce.actor_account_id, ce.event_type, ce.reported_taken_at, ce.recorded_at, ce.target_event_id, ce.note
+			ce.id, ce.occurrence_id, ce.profile_id, ce.operation_id, COALESCE(ce.actor_account_id::text, ''), ce.event_type, ce.reported_taken_at, ce.recorded_at, ce.target_event_id, ce.note
 		FROM dose_occurrences o
 		JOIN schedule_revisions sr ON sr.schedule_id = o.schedule_id AND sr.version = o.schedule_version
 		LEFT JOIN LATERAL (
@@ -203,7 +193,7 @@ func (r *pgMedicationRepository) FindOccurrenceDetail(ctx context.Context, profi
 	}
 
 	const eventsQuery = `
-		SELECT id, occurrence_id, profile_id, operation_id, actor_account_id, event_type, reported_taken_at, recorded_at, target_event_id, note
+		SELECT id, occurrence_id, profile_id, operation_id, COALESCE(actor_account_id::text, ''), event_type, reported_taken_at, recorded_at, target_event_id, note
 		FROM dose_events
 		WHERE occurrence_id = $1
 		ORDER BY recorded_at DESC, id DESC
@@ -354,11 +344,11 @@ func (r *pgMedicationRepository) RecordDoseEventTx(ctx context.Context, params R
 	}
 
 	const insertOpQuery = `
-		INSERT INTO operations (id, actor_account_id, resource_scope, command_type, payload_hash, status, response_payload, created_at)
-		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8)
+		INSERT INTO operations (id, actor_account_id, profile_id, resource_scope, command_type, payload_hash, status, response_payload, created_at)
+		VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)
 	`
 	if _, err := tx.ExecContext(ctx, insertOpQuery,
-		params.OperationID, params.ActorAccountID, model.ResourceScopeDoseOccurrence, model.CommandRecordDoseEvent,
+		params.OperationID, params.ActorAccountID, params.ProfileID, model.ResourceScopeDoseOccurrence, model.CommandRecordDoseEvent,
 		params.PayloadHash, model.OperationStatusSucceeded, respBytes, params.NowUTC,
 	); err != nil {
 		return nil, fmt.Errorf("insert dose operation failed: %w", err)
@@ -381,7 +371,7 @@ func (r *pgMedicationRepository) ListDoseHistory(
 	baseQuery := `
 		SELECT
 			e.id, e.occurrence_id, o.schedule_id, o.schedule_version, sr.medication_name,
-			o.scheduled_at, o.timezone, e.actor_account_id, e.event_type, e.reported_taken_at,
+			o.scheduled_at, o.timezone, COALESCE(e.actor_account_id::text, ''), e.event_type, e.reported_taken_at,
 			e.recorded_at, e.target_event_id, e.note
 		FROM dose_events e
 		JOIN dose_occurrences o ON o.id = e.occurrence_id

@@ -184,6 +184,16 @@ const (
 	MaxReportHistoryLimit         = 50
 	ReportMetricMatchTolerance    = 0.15
 	ServerShutdownTimeout         = 10 * time.Second
+
+	// Database connection pool & auth status cache tuning (Phase 4.0)
+	DefaultDBMaxOpenConns          = 20
+	DefaultDBMaxIdleConns          = 10
+	DefaultDBConnMaxLifetime       = 30 * time.Minute
+	DefaultDBConnMaxIdleTime       = 5 * time.Minute
+	DefaultDBStartupPingTimeout    = 5 * time.Second
+	AuthStatusCacheTTL             = 30 * time.Second
+	AuthStatusCacheMaxEntries      = 5000
+	MedicationBatchInsertChunkSize = 500
 )
 
 // AllowedAnalysisPeriodDays returns the supported Flow 04/12 report/analysis periods in days.

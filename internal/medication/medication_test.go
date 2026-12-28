@@ -82,6 +82,17 @@ func (m *mockMedicationRepository) CreateScheduleTx(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if op != nil {
+		key := op.ActorAccountID + ":" + op.ID
+		if existing, exists := m.operations[key]; exists {
+			if existing.PayloadHash != op.PayloadHash {
+				return mederrors.ErrOperationKeyReused
+			}
+			op.ResponsePayload = existing.ResponsePayload
+			return nil
+		}
+	}
+
 	m.schedules[schedule.ID] = schedule
 	m.revisions[rev.ID] = rev
 	m.occurrences = append(m.occurrences, occurrences...)

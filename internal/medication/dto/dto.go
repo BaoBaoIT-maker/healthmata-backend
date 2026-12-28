@@ -153,13 +153,29 @@ type TodaySummary struct {
 	Skipped     int `json:"skipped"`
 }
 
+// TodayHealthSummary provides a compact health check-in/measurement overview for Today screens (s04/s16).
+type TodayHealthSummary struct {
+	TodayRecordsCount int     `json:"today_records_count"`
+	CheckedInToday    bool    `json:"checked_in_today"`
+	LatestMetricType  string  `json:"latest_metric_type,omitempty"`
+	LatestRecordedAt  *string `json:"latest_recorded_at,omitempty"`
+}
+
+// TodayReminderSummary provides the actor's reminder preference state for the profile on Today screens (s04/s16).
+type TodayReminderSummary struct {
+	Enabled         bool `json:"enabled"`
+	LeadTimeMinutes int  `json:"lead_time_minutes"`
+}
+
 // TodayResponse represents the response payload for GET /profiles/{profileId}/today.
 type TodayResponse struct {
-	ProfileID string                `json:"profile_id"`
-	Date      string                `json:"date"`
-	Timezone  string                `json:"timezone"`
-	Summary   TodaySummary          `json:"summary"`
-	Items     []TodayOccurrenceItem `json:"items"`
+	ProfileID       string                `json:"profile_id"`
+	Date            string                `json:"date"`
+	Timezone        string                `json:"timezone"`
+	Summary         TodaySummary          `json:"summary"`
+	Items           []TodayOccurrenceItem `json:"items"`
+	HealthSummary   *TodayHealthSummary   `json:"health_summary,omitempty"`
+	ReminderSummary *TodayReminderSummary `json:"reminder_summary,omitempty"`
 }
 
 // OccurrenceDetailResponse represents the response payload for GET /profiles/{profileId}/dose-occurrences/{occurrenceId}.

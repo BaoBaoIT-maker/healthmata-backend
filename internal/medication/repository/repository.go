@@ -104,14 +104,16 @@ func (r *pgMedicationRepository) CreateProfile(ctx context.Context, profile *mod
 
 func (r *pgMedicationRepository) GetOperation(ctx context.Context, actorAccountID, operationID string) (*model.Operation, error) {
 	query := `
-		SELECT id, actor_account_id, resource_scope, command_type, payload_hash, status, response_payload, created_at
+		SELECT id, actor_account_id, profile_id, resource_scope, command_type, payload_hash, status, response_payload, created_at
 		FROM operations
 		WHERE actor_account_id = $1 AND id = $2
 	`
 	var op model.Operation
+	var profileID sql.NullString
 	err := r.db.QueryRowContext(ctx, query, actorAccountID, operationID).Scan(
 		&op.ID,
 		&op.ActorAccountID,
+		&profileID,
 		&op.ResourceScope,
 		&op.CommandType,
 		&op.PayloadHash,
@@ -125,7 +127,79 @@ func (r *pgMedicationRepository) GetOperation(ctx context.Context, actorAccountI
 		}
 		return nil, fmt.Errorf("get operation failed: %w", err)
 	}
+	if profileID.Valid {
+		v := profileID.String
+		op.ProfileID = &v
+	}
 	return &op, nil
+}
+
+func lockProfileRowTx(ctx context.Context, tx *sql.Tx, profileID string) error {
+	var lockedID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM profiles WHERE id = $1::uuid FOR UPDATE`, profileID).Scan(&lockedID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return mederrors.ErrProfileNotFound
+		}
+		return fmt.Errorf("lock profile failed: %w", err)
+	}
+	return nil
+}
+
+func checkOperationReplayTx(ctx context.Context, tx *sql.Tx, op *model.Operation) (bool, error) {
+	if op == nil {
+		return false, nil
+	}
+	var existingHash string
+	var existingPayload []byte
+	err := tx.QueryRowContext(ctx, `
+		SELECT payload_hash, response_payload
+		FROM operations
+		WHERE actor_account_id = $1::uuid AND id = $2
+	`, op.ActorAccountID, op.ID).Scan(&existingHash, &existingPayload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check operation inside tx failed: %w", err)
+	}
+	if existingHash != op.PayloadHash {
+		return true, mederrors.ErrOperationKeyReused
+	}
+	// Overwrite op.ResponsePayload so the caller returns the exact committed result (no phantom schedule_id).
+	op.ResponsePayload = existingPayload
+	return true, nil
+}
+
+func insertOperationTx(ctx context.Context, tx *sql.Tx, op *model.Operation, profileID string) error {
+	if op == nil {
+		return nil
+	}
+	var profileArg any
+	if profileID != "" {
+		profileArg = profileID
+	} else if op.ProfileID != nil && *op.ProfileID != "" {
+		profileArg = *op.ProfileID
+	}
+	const opQuery = `
+		INSERT INTO operations (
+			id, actor_account_id, profile_id, resource_scope, command_type,
+			payload_hash, status, response_payload, created_at
+		) VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)
+	`
+	if _, err := tx.ExecContext(ctx, opQuery,
+		op.ID,
+		op.ActorAccountID,
+		profileArg,
+		op.ResourceScope,
+		op.CommandType,
+		op.PayloadHash,
+		op.Status,
+		op.ResponsePayload,
+		op.CreatedAt,
+	); err != nil {
+		return fmt.Errorf("insert operation failed: %w", err)
+	}
+	return nil
 }
 
 func (r *pgMedicationRepository) CreateScheduleTx(
@@ -140,6 +214,16 @@ func (r *pgMedicationRepository) CreateScheduleTx(
 		return fmt.Errorf("begin transaction failed: %w", err)
 	}
 	defer tx.Rollback()
+
+	// 0. Serialize concurrent mutations on the profile row, then re-check idempotency inside the transaction.
+	if err := lockProfileRowTx(ctx, tx, schedule.ProfileID); err != nil {
+		return err
+	}
+	if replayed, err := checkOperationReplayTx(ctx, tx, op); err != nil {
+		return err
+	} else if replayed {
+		return nil
+	}
 
 	// 1. Insert medication_schedules
 	scheduleQuery := `
@@ -181,56 +265,14 @@ func (r *pgMedicationRepository) CreateScheduleTx(
 		return fmt.Errorf("insert schedule revision failed: %w", err)
 	}
 
-	// 3. Batch insert dose_occurrences
-	if len(occurrences) > 0 {
-		occStmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO dose_occurrences (
-				id, schedule_id, schedule_version, profile_id, scheduled_at,
-				timezone, status, version, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`)
-		if err != nil {
-			return fmt.Errorf("prepare occurrence stmt failed: %w", err)
-		}
-		defer occStmt.Close()
-
-		for _, occ := range occurrences {
-			if _, err := occStmt.ExecContext(ctx,
-				occ.ID,
-				occ.ScheduleID,
-				occ.ScheduleVersion,
-				occ.ProfileID,
-				occ.ScheduledAt,
-				occ.Timezone,
-				occ.Status,
-				occ.Version,
-				occ.CreatedAt,
-			); err != nil {
-				return fmt.Errorf("insert occurrence failed: %w", err)
-			}
-		}
+	// 3. Batch insert dose_occurrences in a single multi-row statement per chunk
+	if err := batchInsertDoseOccurrencesTx(ctx, tx, occurrences); err != nil {
+		return err
 	}
 
 	// 4. Insert operation record (if operation provided)
-	if op != nil {
-		opQuery := `
-			INSERT INTO operations (
-				id, actor_account_id, resource_scope, command_type,
-				payload_hash, status, response_payload, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`
-		if _, err := tx.ExecContext(ctx, opQuery,
-			op.ID,
-			op.ActorAccountID,
-			op.ResourceScope,
-			op.CommandType,
-			op.PayloadHash,
-			op.Status,
-			op.ResponsePayload,
-			op.CreatedAt,
-		); err != nil {
-			return fmt.Errorf("insert operation failed: %w", err)
-		}
+	if err := insertOperationTx(ctx, tx, op, schedule.ProfileID); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -355,6 +397,16 @@ func (r *pgMedicationRepository) UpdateScheduleTx(
 	}
 	defer tx.Rollback()
 
+	// 0. Serialize concurrent mutations on the profile row, then re-check idempotency inside the transaction.
+	if err := lockProfileRowTx(ctx, tx, profileID); err != nil {
+		return err
+	}
+	if replayed, err := checkOperationReplayTx(ctx, tx, op); err != nil {
+		return err
+	} else if replayed {
+		return nil
+	}
+
 	// 1. Optimistic concurrency check & update medication_schedules
 	updateQuery := `
 		UPDATE medication_schedules
@@ -424,56 +476,14 @@ func (r *pgMedicationRepository) UpdateScheduleTx(
 		return fmt.Errorf("clean future occurrences failed: %w", err)
 	}
 
-	// 4. Batch insert new dose occurrences
-	if len(newOccurrences) > 0 {
-		occStmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO dose_occurrences (
-				id, schedule_id, schedule_version, profile_id, scheduled_at,
-				timezone, status, version, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`)
-		if err != nil {
-			return fmt.Errorf("prepare new occurrence stmt failed: %w", err)
-		}
-		defer occStmt.Close()
-
-		for _, occ := range newOccurrences {
-			if _, err := occStmt.ExecContext(ctx,
-				occ.ID,
-				occ.ScheduleID,
-				occ.ScheduleVersion,
-				occ.ProfileID,
-				occ.ScheduledAt,
-				occ.Timezone,
-				occ.Status,
-				occ.Version,
-				occ.CreatedAt,
-			); err != nil {
-				return fmt.Errorf("insert new occurrence failed: %w", err)
-			}
-		}
+	// 4. Batch insert new dose occurrences in a single multi-row statement per chunk
+	if err := batchInsertDoseOccurrencesTx(ctx, tx, newOccurrences); err != nil {
+		return err
 	}
 
 	// 5. Insert operation record (if provided)
-	if op != nil {
-		opQuery := `
-			INSERT INTO operations (
-				id, actor_account_id, resource_scope, command_type,
-				payload_hash, status, response_payload, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`
-		if _, err := tx.ExecContext(ctx, opQuery,
-			op.ID,
-			op.ActorAccountID,
-			op.ResourceScope,
-			op.CommandType,
-			op.PayloadHash,
-			op.Status,
-			op.ResponsePayload,
-			op.CreatedAt,
-		); err != nil {
-			return fmt.Errorf("insert operation failed: %w", err)
-		}
+	if err := insertOperationTx(ctx, tx, op, profileID); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -500,6 +510,16 @@ func (r *pgMedicationRepository) StopScheduleTx(
 		return fmt.Errorf("begin transaction failed: %w", err)
 	}
 	defer tx.Rollback()
+
+	// 0. Serialize concurrent mutations on the profile row, then re-check idempotency inside the transaction.
+	if err := lockProfileRowTx(ctx, tx, profileID); err != nil {
+		return err
+	}
+	if replayed, err := checkOperationReplayTx(ctx, tx, op); err != nil {
+		return err
+	} else if replayed {
+		return nil
+	}
 
 	// 1. Optimistic Concurrency Control (OCC) & Status update to STOPPED
 	schedQuery := `
@@ -578,25 +598,8 @@ func (r *pgMedicationRepository) StopScheduleTx(
 	}
 
 	// 4. Insert operation record (if provided)
-	if op != nil {
-		opQuery := `
-			INSERT INTO operations (
-				id, actor_account_id, resource_scope, command_type,
-				payload_hash, status, response_payload, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`
-		if _, err := tx.ExecContext(ctx, opQuery,
-			op.ID,
-			op.ActorAccountID,
-			op.ResourceScope,
-			op.CommandType,
-			op.PayloadHash,
-			op.Status,
-			op.ResponsePayload,
-			op.CreatedAt,
-		); err != nil {
-			return fmt.Errorf("insert operation failed: %w", err)
-		}
+	if err := insertOperationTx(ctx, tx, op, profileID); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {

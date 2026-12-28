@@ -3,7 +3,6 @@ package health
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"healthmata/internal/health/catalog"
 	"healthmata/pkg/id"
 	"healthmata/pkg/locale"
+	"healthmata/pkg/pagination"
 )
 
 func slicesContains(list []string, target string) bool {
@@ -81,6 +81,8 @@ type AmendMeasurementPatch struct {
 	Note            *string
 	RecordedForAt   *time.Time
 	Reason          string
+	IdempotencyKey  string
+	PayloadHash     string
 	NowUTC          time.Time
 	ValidateMerged  func(metricType, unit string, primary, secondary *float64) error
 }
@@ -116,29 +118,16 @@ func NewRepository(db *sql.DB) Repository {
 
 // EncodeCursor encodes (recorded_for_at, id) into an opaque URL-safe cursor.
 func EncodeCursor(t time.Time, idVal string) string {
-	raw := fmt.Sprintf("%s|%s", t.UTC().Format(time.RFC3339Nano), idVal)
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+	return pagination.EncodeTimeUUIDCursor(t, idVal)
 }
 
 // DecodeCursor decodes an opaque cursor back into (recorded_for_at, id).
 func DecodeCursor(cursor string) (*time.Time, string, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	t, idVal, err := pagination.DecodeTimeUUIDCursor(cursor)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: invalid cursor", ErrValidationFailed)
+		return nil, "", fmt.Errorf("%w: %v", ErrValidationFailed, err)
 	}
-	parts := strings.SplitN(string(decoded), "|", 2)
-	if len(parts) != 2 || parts[1] == "" {
-		return nil, "", fmt.Errorf("%w: invalid cursor", ErrValidationFailed)
-	}
-	parsedTime, err := time.Parse(time.RFC3339Nano, parts[0])
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: invalid cursor timestamp", ErrValidationFailed)
-	}
-	if !id.IsValidUUID(parts[1]) {
-		return nil, "", fmt.Errorf("%w: invalid cursor id", ErrValidationFailed)
-	}
-	t := parsedTime.UTC()
-	return &t, parts[1], nil
+	return t, idVal, nil
 }
 
 func (r *pgHealthRepository) LoadQuestionBank(ctx context.Context, version string) (*catalog.QuestionBank, error) {
@@ -246,8 +235,9 @@ func checkOperationTx(ctx context.Context, tx *sql.Tx, actorID, idempotencyKey, 
 	return rawPayload, true, nil
 }
 
-// saveOperationTx persists every write operation so GET /api/v1/operations/:operationId always resolves.
-func saveOperationTx(ctx context.Context, tx *sql.Tx, actorID, operationID, cmdType, payloadHash string, resp any) error {
+// saveOperationTx persists every write operation (with target profile_id) so GET /api/v1/operations/:operationId
+// always resolves and can re-verify access after grant revocation (QA-02A).
+func saveOperationTx(ctx context.Context, tx *sql.Tx, actorID, profileID, operationID, cmdType, payloadHash string, resp any) error {
 	if strings.TrimSpace(operationID) == "" {
 		return nil
 	}
@@ -255,12 +245,16 @@ func saveOperationTx(ctx context.Context, tx *sql.Tx, actorID, operationID, cmdT
 	if err != nil {
 		return fmt.Errorf("marshal operation response: %w", err)
 	}
+	var profileArg any
+	if strings.TrimSpace(profileID) != "" {
+		profileArg = profileID
+	}
 	const ins = `
-		INSERT INTO operations (id, actor_account_id, resource_scope, command_type, payload_hash, status, response_payload)
-		VALUES ($1, $2, $3, $4, $5, 'SUCCEEDED', $6)
+		INSERT INTO operations (id, actor_account_id, profile_id, resource_scope, command_type, payload_hash, status, response_payload)
+		VALUES ($1, $2, $3, $4, $5, $6, 'SUCCEEDED', $7)
 		ON CONFLICT (actor_account_id, id) DO NOTHING
 	`
-	if _, err := tx.ExecContext(ctx, ins, operationID, actorID, OperationScopeHealth, cmdType, payloadHash, payloadBytes); err != nil {
+	if _, err := tx.ExecContext(ctx, ins, operationID, actorID, profileArg, OperationScopeHealth, cmdType, payloadHash, payloadBytes); err != nil {
 		return fmt.Errorf("insert operation: %w", err)
 	}
 	return nil
@@ -297,7 +291,7 @@ func loadSessionDetailQuerier(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, profileID, sessionID string) (*CheckinSessionDetail, error) {
 	const sel = `
-		SELECT id, profile_id, actor_account_id, questionnaire_version, status, version,
+		SELECT id, profile_id, COALESCE(actor_account_id::text, ''), questionnaire_version, status, version,
 			question_order::text, ai_selected_ids::text, ai_completed, selector_source, ai_model_version, prompt_version,
 			reported_at, created_at, updated_at
 		FROM health_checkin_sessions
@@ -381,7 +375,7 @@ func (r *pgHealthRepository) CreateCheckinSessionTx(ctx context.Context, profile
 		return nil, "", false, fmt.Errorf("insert checkin session: %w", err)
 	}
 
-	if err := saveOperationTx(ctx, tx, actorID, opID, CommandCreateCheckinSession, payloadHash, cachedSessionRef{
+	if err := saveOperationTx(ctx, tx, actorID, profileID, opID, CommandCreateCheckinSession, payloadHash, cachedSessionRef{
 		OperationID: opID,
 		SessionID:   sessionID,
 		ProfileID:   profileID,
@@ -629,7 +623,7 @@ func (r *pgHealthRepository) UpsertCheckinAnswersTx(ctx context.Context, params 
 	if len(resolved) == 1 {
 		ref.QuestionID = resolved[0].qDef.ID
 	}
-	if err := saveOperationTx(ctx, tx, params.ActorID, opID, cmdType, params.PayloadHash, ref); err != nil {
+	if err := saveOperationTx(ctx, tx, params.ActorID, params.ProfileID, opID, cmdType, params.PayloadHash, ref); err != nil {
 		return nil, "", false, err
 	}
 
@@ -767,7 +761,7 @@ func (r *pgHealthRepository) SubmitCheckinSessionTx(ctx context.Context, profile
 		AnsweredCount:  answeredCount,
 	}
 
-	if err := saveOperationTx(ctx, tx, actorID, opID, CommandSubmitCheckinSession, payloadHash, resp); err != nil {
+	if err := saveOperationTx(ctx, tx, actorID, profileID, opID, CommandSubmitCheckinSession, payloadHash, resp); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -841,7 +835,7 @@ func (r *pgHealthRepository) CreateMeasurementTx(ctx context.Context, rec Health
 		CreatedAt:      rec.CreatedAt,
 		UpdatedAt:      rec.CreatedAt,
 	}
-	if err := saveOperationTx(ctx, tx, rec.ActorAccountID, opID, CommandCreateHealthMeasurement, payloadHash, item); err != nil {
+	if err := saveOperationTx(ctx, tx, rec.ActorAccountID, rec.ProfileID, opID, CommandCreateHealthMeasurement, payloadHash, item); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -880,7 +874,7 @@ func (r *pgHealthRepository) ListHealthRecords(ctx context.Context, profileID st
 
 	limitPlaceholder := addArg(limit + 1)
 	query := fmt.Sprintf(`
-		SELECT id, profile_id, actor_account_id, record_type, checkin_session_id,
+		SELECT id, profile_id, COALESCE(actor_account_id::text, ''), record_type, checkin_session_id,
 			metric_type, value_primary, value_secondary, unit, note, source,
 			recorded_for_at, version, created_at, updated_at
 		FROM health_records
@@ -925,7 +919,7 @@ func (r *pgHealthRepository) ListHealthRecords(ctx context.Context, profileID st
 
 func (r *pgHealthRepository) GetHealthRecordDetail(ctx context.Context, profileID, recordID string) (*HealthRecord, []CheckinAnswer, []HealthRecordRevision, error) {
 	const sel = `
-		SELECT id, profile_id, actor_account_id, record_type, checkin_session_id,
+		SELECT id, profile_id, COALESCE(actor_account_id::text, ''), record_type, checkin_session_id,
 			metric_type, value_primary, value_secondary, unit, note, source,
 			recorded_for_at, version, created_at, updated_at
 		FROM health_records
@@ -953,7 +947,7 @@ func (r *pgHealthRepository) GetHealthRecordDetail(ctx context.Context, profileI
 	}
 
 	const revQ = `
-		SELECT id, health_record_id, version, actor_account_id, previous_payload::text, new_payload::text, reason, created_at
+		SELECT id, health_record_id, version, COALESCE(actor_account_id::text, ''), previous_payload::text, new_payload::text, reason, created_at
 		FROM health_record_revisions
 		WHERE health_record_id = $1
 		ORDER BY version DESC
@@ -985,7 +979,7 @@ func (r *pgHealthRepository) AmendMeasurementTx(ctx context.Context, patch Amend
 	defer func() { _ = tx.Rollback() }()
 
 	const lockQ = `
-		SELECT id, profile_id, actor_account_id, record_type, metric_type,
+		SELECT id, profile_id, COALESCE(actor_account_id::text, ''), record_type, metric_type,
 			value_primary, value_secondary, unit, note, source, recorded_for_at, version, created_at, updated_at
 		FROM health_records
 		WHERE id = $1 AND profile_id = $2 AND is_deleted = FALSE
@@ -1003,6 +997,20 @@ func (r *pgHealthRepository) AmendMeasurementTx(ctx context.Context, patch Amend
 	if err != nil {
 		return nil, fmt.Errorf("lock measurement: %w", err)
 	}
+	// Check idempotency inside the row-locked tx before version check so duplicate retries never return 409 VERSION_CONFLICT.
+	if raw, hit, opErr := checkOperationTx(ctx, tx, patch.ActorID, patch.IdempotencyKey, patch.PayloadHash); opErr != nil {
+		return nil, opErr
+	} else if hit {
+		var cached HealthRecord
+		if err := json.Unmarshal(raw, &cached); err != nil {
+			return nil, fmt.Errorf("decode cached amend measurement: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return &cached, nil
+	}
+
 	if cur.RecordType != RecordTypeMeasurement {
 		return nil, fmt.Errorf("%w: only manual measurement records can be amended", ErrValidationFailed)
 	}
@@ -1079,6 +1087,10 @@ func (r *pgHealthRepository) AmendMeasurementTx(ctx context.Context, patch Amend
 	cur.Version = newVersion
 	cur.UpdatedAt = patch.NowUTC
 
+	if err := saveOperationTx(ctx, tx, patch.ActorID, patch.ProfileID, strings.TrimSpace(patch.IdempotencyKey), CommandAmendHealthMeasurement, patch.PayloadHash, cur); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -1087,7 +1099,7 @@ func (r *pgHealthRepository) AmendMeasurementTx(ctx context.Context, patch Amend
 
 func (r *pgHealthRepository) LoadPeriodSourceData(ctx context.Context, profileID string, startUTC, endUTC time.Time) (*HealthPeriodSourceData, error) {
 	const recQ = `
-		SELECT id, profile_id, actor_account_id, record_type, checkin_session_id,
+		SELECT id, profile_id, COALESCE(actor_account_id::text, ''), record_type, checkin_session_id,
 			metric_type, value_primary, value_secondary, unit, note, source,
 			recorded_for_at, version, created_at, updated_at
 		FROM health_records

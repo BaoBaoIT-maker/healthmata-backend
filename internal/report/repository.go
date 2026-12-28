@@ -3,7 +3,6 @@ package report
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"healthmata/pkg/id"
+	"healthmata/pkg/pagination"
 )
 
 // Repository defines PostgreSQL persistence for Flow 12 report jobs and AI narrative generations.
@@ -39,26 +39,16 @@ func NewRepository(db *sql.DB) Repository {
 
 // EncodeCursor encodes (created_at, id) into an opaque URL-safe cursor.
 func EncodeCursor(t time.Time, idVal string) string {
-	raw := fmt.Sprintf("%s|%s", t.UTC().Format(time.RFC3339Nano), idVal)
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+	return pagination.EncodeTimeUUIDCursor(t, idVal)
 }
 
 // DecodeCursor decodes an opaque cursor back into (created_at, id).
 func DecodeCursor(cursor string) (*time.Time, string, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	t, idVal, err := pagination.DecodeTimeUUIDCursor(cursor)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: invalid cursor", ErrValidationFailed)
+		return nil, "", fmt.Errorf("%w: %v", ErrValidationFailed, err)
 	}
-	parts := strings.SplitN(string(decoded), "|", 2)
-	if len(parts) != 2 || !id.IsValidUUID(parts[1]) {
-		return nil, "", fmt.Errorf("%w: invalid cursor", ErrValidationFailed)
-	}
-	parsedTime, err := time.Parse(time.RFC3339Nano, parts[0])
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: invalid cursor timestamp", ErrValidationFailed)
-	}
-	t := parsedTime.UTC()
-	return &t, parts[1], nil
+	return t, idVal, nil
 }
 
 func (r *pgReportRepository) CreateReportJobTx(ctx context.Context, job ReportJob, idempotencyKey, payloadHash string) (*ReportJob, string, bool, error) {
@@ -141,11 +131,11 @@ func (r *pgReportRepository) CreateReportJobTx(ctx context.Context, job ReportJo
 		Locale:      job.DefaultLocale,
 	})
 	const insOp = `
-		INSERT INTO operations (id, actor_account_id, resource_scope, command_type, payload_hash, status, response_payload)
-		VALUES ($1, $2, $3, $4, $5, 'SUCCEEDED', $6)
+		INSERT INTO operations (id, actor_account_id, profile_id, resource_scope, command_type, payload_hash, status, response_payload)
+		VALUES ($1, $2, $3, $4, $5, $6, 'SUCCEEDED', $7)
 		ON CONFLICT (actor_account_id, id) DO NOTHING
 	`
-	if _, err := tx.ExecContext(ctx, insOp, opID, job.ActorAccountID, OperationScopeReport, CommandCreateReport, payloadHash, opPayload); err != nil {
+	if _, err := tx.ExecContext(ctx, insOp, opID, job.ActorAccountID, job.ProfileID, OperationScopeReport, CommandCreateReport, payloadHash, opPayload); err != nil {
 		return nil, "", false, fmt.Errorf("insert operation: %w", err)
 	}
 
@@ -161,7 +151,7 @@ func loadReportJobQuerier(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, profileID, reportID string) (*ReportJob, error) {
 	const sel = `
-		SELECT id, profile_id, actor_account_id, period_days, from_date, to_date, timezone, default_locale,
+		SELECT id, profile_id, COALESCE(actor_account_id::text, ''), period_days, from_date, to_date, timezone, default_locale,
 			include_health, include_medication, status, snapshot_payload::text, source_ids::text,
 			error_code, error_message, version, created_at, updated_at, completed_at
 		FROM report_jobs
@@ -248,7 +238,7 @@ func (r *pgReportRepository) ClaimReportJob(ctx context.Context, reportID string
 		SET status = $1, updated_at = $2
 		WHERE id = $3
 			AND (status = $4 OR (status IN ($5, $6) AND updated_at < $7))
-		RETURNING id, profile_id, actor_account_id, period_days, from_date, to_date, timezone, default_locale,
+		RETURNING id, profile_id, COALESCE(actor_account_id::text, ''), period_days, from_date, to_date, timezone, default_locale,
 			include_health, include_medication, status, snapshot_payload::text, source_ids::text,
 			error_code, error_message, version, created_at, updated_at, completed_at
 	`
@@ -444,11 +434,11 @@ func (r *pgReportRepository) ResetJobForRetryTx(ctx context.Context, actorID, pr
 		Locale:      job.DefaultLocale,
 	})
 	const insOp = `
-		INSERT INTO operations (id, actor_account_id, resource_scope, command_type, payload_hash, status, response_payload)
-		VALUES ($1, $2, $3, $4, $5, 'SUCCEEDED', $6)
+		INSERT INTO operations (id, actor_account_id, profile_id, resource_scope, command_type, payload_hash, status, response_payload)
+		VALUES ($1, $2, $3, $4, $5, $6, 'SUCCEEDED', $7)
 		ON CONFLICT (actor_account_id, id) DO NOTHING
 	`
-	if _, err := tx.ExecContext(ctx, insOp, opID, actorID, OperationScopeReport, CommandRetryReport, payloadHash, opPayload); err != nil {
+	if _, err := tx.ExecContext(ctx, insOp, opID, actorID, job.ProfileID, OperationScopeReport, CommandRetryReport, payloadHash, opPayload); err != nil {
 		return nil, "", false, fmt.Errorf("insert retry operation: %w", err)
 	}
 

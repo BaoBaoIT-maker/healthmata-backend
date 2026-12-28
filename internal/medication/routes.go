@@ -9,6 +9,7 @@ import (
 	"healthmata/internal/medication/handler"
 	"healthmata/internal/medication/repository"
 	"healthmata/internal/medication/service"
+	"healthmata/pkg/authz"
 	"healthmata/pkg/middleware"
 )
 
@@ -44,11 +45,12 @@ func RegisterRoutesWithLimiters(router gin.IRouter, h *handler.MedicationHandler
 	}
 }
 
-// InitModule wires the repository, service, and handler layers using the provided DB pool, auth middleware, and rate limiters.
-func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc) {
+// InitModule wires the repository, service, and handler layers using the provided DB pool, auth middleware, authorizer, and rate limiters.
+func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc, author authz.ProfileAuthorizer) {
 	repo := repository.NewMedicationRepository(db)
 	doseRepo := repository.NewDoseRepository(db)
-	svc := service.NewMedicationServiceWithDose(repo, doseRepo)
+	enricher := repository.NewSQLTodayEnricher(db)
+	svc := service.NewMedicationServiceWithDeps(repo, doseRepo, author, enricher)
 	h := handler.NewMedicationHandler(svc)
 	dh := handler.NewDoseHandler(svc)
 

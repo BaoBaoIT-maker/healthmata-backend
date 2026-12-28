@@ -45,6 +45,9 @@ const (
 	ResourceScopeMedicationSchedule = "medication_schedule"
 	ResourceScopeDoseOccurrence     = "dose_occurrence"
 
+	// Cross-module health record type used by Today summary query (s04/s16)
+	HealthRecordTypeCheckin = "CHECKIN"
+
 	// Default timezone if profile or payload is empty
 	DefaultTimezone = "Asia/Ho_Chi_Minh"
 
@@ -107,6 +110,7 @@ type DoseOccurrence struct {
 type Operation struct {
 	ID              string          `json:"id"`
 	ActorAccountID  string          `json:"actor_account_id"`
+	ProfileID       *string         `json:"profile_id,omitempty"`
 	ResourceScope   string          `json:"resource_scope"`
 	CommandType     string          `json:"command_type"`
 	PayloadHash     string          `json:"payload_hash"`

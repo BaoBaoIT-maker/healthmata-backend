@@ -40,6 +40,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("failed to open database: %v", err)
 		}
+		db.SetMaxOpenConns(config.DefaultDBMaxOpenConns)
+		db.SetMaxIdleConns(config.DefaultDBMaxIdleConns)
+		db.SetConnMaxLifetime(config.DefaultDBConnMaxLifetime)
+		db.SetConnMaxIdleTime(config.DefaultDBConnMaxIdleTime)
 		defer db.Close()
 		log.Println("Database connection pool initialized")
 
@@ -68,10 +72,10 @@ func main() {
 	var reportWorker *report.BoundedWorker
 	if cfg.APIPrefix != "" {
 		apiGroup := router.Group(cfg.APIPrefix)
-		authHandler := auth.InitModule(apiGroup, db, cfg)
+		authHandler := auth.InitModule(apiGroup, db, cfg, authMW)
 		profile.InitModule(apiGroup, db, authMW)
-		medication.InitModule(apiGroup, db, authMW)
 		profileAuthz := authz.NewSQLProfileAuthorizer(db)
+		medication.InitModule(apiGroup, db, authMW, profileAuthz)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
 		reportGeminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, config.GeminiReportTimeout)
 		healthSvc, healthRepo := health.InitModule(apiGroup, db, authMW, profileAuthz, geminiClient, cfg.Gemini.Provider)

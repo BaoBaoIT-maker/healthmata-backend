@@ -113,7 +113,7 @@ func TestPostgreSQL_HealthFlow04_Integration(t *testing.T) {
 		t.Fatalf("create BP measurement failed: %v", err)
 	}
 	newSys := 119.0
-	amended, err := svc.AmendMeasurement(ctx, userID, profileID, bp.ID, health.AmendMeasurementRequest{
+	amended, err := svc.AmendMeasurement(ctx, userID, profileID, bp.ID, "idem-amend-int-1", health.AmendMeasurementRequest{
 		ExpectedVersion: bp.Version, ValuePrimary: &newSys, Reason: "recheck",
 	})
 	if err != nil || amended.Version != 2 {

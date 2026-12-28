@@ -29,6 +29,7 @@ const (
 	CommandSubmitCheckinAnswersBatch = "SUBMIT_CHECKIN_ANSWERS_BATCH"
 	CommandSubmitCheckinSession      = "SUBMIT_CHECKIN_SESSION"
 	CommandCreateHealthMeasurement   = "CREATE_HEALTH_MEASUREMENT"
+	CommandAmendHealthMeasurement    = "AMEND_HEALTH_MEASUREMENT"
 )
 
 // MetricSpec defines canonical unit and physiological value bounds for a manual metric.

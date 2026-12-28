@@ -70,6 +70,10 @@ func respondError(c *gin.Context, err error) {
 	if code == INTERNAL_ERROR {
 		msg = MsgInternalError
 	}
+	if status == http.StatusUnprocessableEntity {
+		response.ValidationError(c, string(code), msg, response.ExtractValidationFields(string(code), msg))
+		return
+	}
 	response.Error(c, status, string(code), msg)
 }
 
@@ -276,6 +280,7 @@ func (h *Handler) AmendMeasurement(c *gin.Context) {
 		c.GetString(ContextKeyUserID),
 		c.Param(ParamProfileID),
 		c.Param(ParamRecordID),
+		c.GetHeader(HeaderIdempotencyKey),
 		req,
 	)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	mederrors "healthmata/internal/medication/errors"
 	"healthmata/internal/medication/model"
 	"healthmata/internal/medication/repository"
+	"healthmata/pkg/authz"
 )
 
 // DoseService defines business logic for Flow 03 (today, occurrence detail, dose events, history) and Flow 09 operation lookup.
@@ -38,8 +40,8 @@ func (s *medicationService) ensureDoseRepo() error {
 	return nil
 }
 
-// authorizeProfile verifies authentication, profile existence, ownership, and resolves the profile's IANA timezone.
-// ponytail: owner-only check; upgrade path: inject shared AccessChecker interface here for Flow 05-07 caregiver grants.
+// authorizeProfile verifies authentication, profile existence, and ownership via shared pkg/authz
+// when wired, falling back to repo.FindProfileByID for legacy unit-test constructors.
 func (s *medicationService) authorizeProfile(ctx context.Context, actorAccountID, profileID string) (*model.Profile, *time.Location, string, error) {
 	if actorAccountID == "" {
 		return nil, nil, "", mederrors.ErrAuthRequired
@@ -48,12 +50,37 @@ func (s *medicationService) authorizeProfile(ctx context.Context, actorAccountID
 		return nil, nil, "", mederrors.ErrValidationFailed
 	}
 
-	profile, err := s.repo.FindProfileByID(ctx, profileID)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	if profile.OwnerAccountID != actorAccountID {
-		return nil, nil, "", mederrors.ErrAccessDenied
+	var profile *model.Profile
+	if s.author != nil {
+		access, err := s.author.AuthorizeProfile(ctx, actorAccountID, profileID)
+		if err != nil {
+			switch {
+			case errors.Is(err, authz.ErrAuthRequired):
+				return nil, nil, "", mederrors.ErrAuthRequired
+			case errors.Is(err, authz.ErrInvalidProfileID):
+				return nil, nil, "", mederrors.ErrProfileNotFound
+			case errors.Is(err, authz.ErrProfileNotFound):
+				return nil, nil, "", mederrors.ErrProfileNotFound
+			case errors.Is(err, authz.ErrProfileForbidden):
+				return nil, nil, "", mederrors.ErrAccessDenied
+			default:
+				return nil, nil, "", err
+			}
+		}
+		profile = &model.Profile{
+			ID:             access.ProfileID,
+			OwnerAccountID: access.OwnerAccountID,
+			Timezone:       access.Timezone,
+		}
+	} else {
+		var err error
+		profile, err = s.repo.FindProfileByID(ctx, profileID)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if profile.OwnerAccountID != actorAccountID {
+			return nil, nil, "", mederrors.ErrAccessDenied
+		}
 	}
 
 	tzName := strings.TrimSpace(profile.Timezone)
@@ -129,13 +156,20 @@ func (s *medicationService) GetToday(ctx context.Context, actorAccountID, profil
 		})
 	}
 
-	return &dto.TodayResponse{
+	resp := &dto.TodayResponse{
 		ProfileID: profileID,
 		Date:      targetDate.Format(DateFormatYMD),
 		Timezone:  tzName,
 		Summary:   summary,
 		Items:     items,
-	}, nil
+	}
+	if s.todayEnricher != nil {
+		if hs, rs, enrichErr := s.todayEnricher.LoadTodayExtras(ctx, actorAccountID, profileID, startUTC, endUTC); enrichErr == nil {
+			resp.HealthSummary = hs
+			resp.ReminderSummary = rs
+		}
+	}
+	return resp, nil
 }
 
 func (s *medicationService) GetOccurrenceDetail(ctx context.Context, actorAccountID, profileID, occurrenceID string) (*dto.OccurrenceDetailResponse, error) {
@@ -362,6 +396,12 @@ func (s *medicationService) GetOperationStatus(ctx context.Context, actorAccount
 	}
 	if op == nil {
 		return nil, mederrors.ErrOperationNotFound
+	}
+	// QA-02A: re-verify actor still holds access to the target profile before disclosing operation results.
+	if op.ProfileID != nil && strings.TrimSpace(*op.ProfileID) != "" {
+		if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, *op.ProfileID); err != nil {
+			return nil, err
+		}
 	}
 
 	return &dto.OperationStatusResponse{

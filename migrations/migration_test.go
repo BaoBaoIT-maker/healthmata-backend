@@ -52,6 +52,8 @@ var expectedFiles = []string{
 	"000012_create_reminder_tables.down.sql",
 	"000013_create_report_tables.up.sql",
 	"000013_create_report_tables.down.sql",
+	"000014_hardening_constraints_and_indexes.up.sql",
+	"000014_hardening_constraints_and_indexes.down.sql",
 }
 
 var expectedTables = []string{
@@ -79,30 +81,32 @@ var expectedTables = []string{
 }
 
 var expectedIndexes = []string{
-	"idx_users_email",
-	"idx_users_phone",
 	"uq_users_email",
+	"uq_users_email_lower",
 	"uq_users_phone",
 	"uq_social_accounts_provider_user",
 	"idx_refresh_tokens_user_id",
 	"idx_refresh_tokens_token_hash",
 	"idx_otp_requests_identifier",
+	"idx_otp_requests_identifier_purpose_created",
+	"idx_user_sessions_user_id",
+	"idx_user_sessions_refresh_token_id",
 	"idx_profiles_owner_account_id",
 	"idx_medication_schedules_profile_id",
-	"idx_schedule_revisions_schedule_id",
 	"uq_schedule_revisions_version",
 	"idx_dose_occurrences_profile_time",
 	"idx_dose_occurrences_schedule_id",
-	"idx_operations_actor_id",
-	"idx_dose_events_occurrence_recorded",
+	"idx_operations_profile_id",
+	"idx_dose_events_occurrence_recorded_id",
 	"idx_dose_events_profile_recorded",
 	"idx_question_bank_questions_version_order",
 	"idx_health_checkin_sessions_profile_created",
 	"idx_health_checkin_answers_session",
 	"idx_health_records_profile_recorded",
 	"idx_health_records_profile_type_recorded",
+	"idx_health_records_checkin_session_id",
+	"idx_health_records_profile_active_recorded",
 	"idx_health_record_revisions_record",
-	"idx_reminder_preferences_account_profile",
 	"idx_device_registrations_account_active",
 	"idx_report_jobs_profile_created",
 	"idx_report_jobs_status_updated",
@@ -180,6 +184,34 @@ func TestAuthMigrationsEndToEnd(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, insertEmailSQL, testEmail); err == nil {
 		t.Fatalf("TC-BE-GO-002-003 failed: expected duplicate email %q to be rejected", testEmail)
+	}
+	if _, err := db.ExecContext(ctx, insertEmailSQL, strings.ToUpper(testEmail)); err == nil {
+		t.Fatalf("TC-BE-GO-002-003 failed: expected case-insensitive duplicate email %q to be rejected", strings.ToUpper(testEmail))
+	}
+
+	// Verify caregiver deletion preserves owner health_records row and sets actor_account_id = NULL.
+	var ownerID, caregiverID, ownerProfileID, recordID string
+	if err := db.QueryRowContext(ctx, fmt.Sprintf(`INSERT INTO %s.users (email) VALUES ($1) RETURNING id`, schemaName), "owner-setnull@example.com").Scan(&ownerID); err != nil {
+		t.Fatalf("insert owner user failed: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, fmt.Sprintf(`INSERT INTO %s.users (email) VALUES ($1) RETURNING id`, schemaName), "caregiver-setnull@example.com").Scan(&caregiverID); err != nil {
+		t.Fatalf("insert caregiver user failed: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, fmt.Sprintf(`INSERT INTO %s.profiles (owner_account_id, display_name) VALUES ($1, $2) RETURNING id`, schemaName), ownerID, "Owner").Scan(&ownerProfileID); err != nil {
+		t.Fatalf("insert owner profile failed: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, fmt.Sprintf(`INSERT INTO %s.health_records (profile_id, actor_account_id, record_type, metric_type, recorded_for_at) VALUES ($1, $2, 'MEASUREMENT', 'HEART_RATE', NOW()) RETURNING id`, schemaName), ownerProfileID, caregiverID).Scan(&recordID); err != nil {
+		t.Fatalf("insert caregiver-authored health record failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s.users WHERE id = $1`, schemaName), caregiverID); err != nil {
+		t.Fatalf("delete caregiver user failed: %v", err)
+	}
+	var nullActor sql.NullString
+	if err := db.QueryRowContext(ctx, fmt.Sprintf(`SELECT actor_account_id::text FROM %s.health_records WHERE id = $1`, schemaName), recordID).Scan(&nullActor); err != nil {
+		t.Fatalf("owner health_records row should survive caregiver deletion: %v", err)
+	}
+	if nullActor.Valid {
+		t.Fatalf("expected actor_account_id to be NULL after caregiver deletion, got %q", nullActor.String)
 	}
 
 	// TC-BE-GO-002-004 — Duplicate Phone

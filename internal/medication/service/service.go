@@ -15,6 +15,7 @@ import (
 	mederrors "healthmata/internal/medication/errors"
 	"healthmata/internal/medication/model"
 	"healthmata/internal/medication/repository"
+	"healthmata/pkg/authz"
 )
 
 const (
@@ -69,14 +70,36 @@ type MedicationService interface {
 	) (*dto.StopScheduleResponse, error)
 }
 
+// TodayEnricher loads optional compact health and reminder summaries for GET /profiles/{profileId}/today (s04/s16).
+type TodayEnricher interface {
+	LoadTodayExtras(ctx context.Context, actorAccountID, profileID string, startUTC, endUTC time.Time) (*dto.TodayHealthSummary, *dto.TodayReminderSummary, error)
+}
+
 type medicationService struct {
-	repo     repository.MedicationRepository
-	doseRepo repository.DoseRepository
+	repo          repository.MedicationRepository
+	doseRepo      repository.DoseRepository
+	author        authz.ProfileAuthorizer
+	todayEnricher TodayEnricher
 }
 
 // NewMedicationService constructs an instance of MedicationService.
 func NewMedicationService(repo repository.MedicationRepository) MedicationService {
 	return &medicationService{repo: repo}
+}
+
+// NewMedicationServiceWithDeps constructs a medicationService wired with shared ProfileAuthorizer and optional TodayEnricher.
+func NewMedicationServiceWithDeps(
+	repo repository.MedicationRepository,
+	doseRepo repository.DoseRepository,
+	author authz.ProfileAuthorizer,
+	enricher TodayEnricher,
+) *medicationService {
+	return &medicationService{
+		repo:          repo,
+		doseRepo:      doseRepo,
+		author:        author,
+		todayEnricher: enricher,
+	}
 }
 
 func (s *medicationService) CreateSchedule(
@@ -94,12 +117,9 @@ func (s *medicationService) CreateSchedule(
 	}
 
 	// 1. Verify access to target profile
-	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	profile, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID)
 	if err != nil {
 		return nil, err
-	}
-	if profile.OwnerAccountID != actorAccountID {
-		return nil, mederrors.ErrAccessDenied
 	}
 
 	// 2. Resolve timezone: payload timezone > profile timezone > default
@@ -271,7 +291,12 @@ func (s *medicationService) CreateSchedule(
 	if err := s.repo.CreateScheduleTx(ctx, op, schedule, revision, occurrences); err != nil {
 		return nil, err
 	}
-
+	if len(op.ResponsePayload) > 0 {
+		var committed dto.CreateScheduleResponse
+		if unmarshalErr := json.Unmarshal(op.ResponsePayload, &committed); unmarshalErr == nil {
+			return &committed, nil
+		}
+	}
 	return resp, nil
 }
 
@@ -289,12 +314,8 @@ func (s *medicationService) GetScheduleDetail(
 	}
 
 	// 1. Verify caller has access to the target profile
-	profile, err := s.repo.FindProfileByID(ctx, profileID)
-	if err != nil {
+	if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID); err != nil {
 		return nil, err
-	}
-	if profile.OwnerAccountID != actorAccountID {
-		return nil, mederrors.ErrAccessDenied
 	}
 
 	// 2. Retrieve schedule detail scoped to profileID (enforces cross-profile data leakage protection)
@@ -322,12 +343,8 @@ func (s *medicationService) ListSchedules(
 	}
 
 	// 1. Verify access to target profile (access boundary check)
-	profile, err := s.repo.FindProfileByID(ctx, profileID)
-	if err != nil {
+	if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID); err != nil {
 		return nil, err
-	}
-	if profile.OwnerAccountID != actorAccountID {
-		return nil, mederrors.ErrAccessDenied
 	}
 
 	// 2. Validate & normalize pagination parameters
@@ -392,12 +409,9 @@ func (s *medicationService) UpdateSchedule(
 	}
 
 	// 1. Verify access to target profile
-	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	_, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID)
 	if err != nil {
 		return nil, err
-	}
-	if profile.OwnerAccountID != actorAccountID {
-		return nil, mederrors.ErrAccessDenied
 	}
 
 	// 2. Idempotency Check & Fingerprinting (Must precede OCC check to properly serve duplicate retries)
@@ -601,7 +615,12 @@ func (s *medicationService) UpdateSchedule(
 	if err := s.repo.UpdateScheduleTx(ctx, op, scheduleID, profileID, req.ExpectedVersion, newRevision, newOccurrences, effectiveAt); err != nil {
 		return nil, err
 	}
-
+	if len(op.ResponsePayload) > 0 {
+		var committed dto.UpdateScheduleResponse
+		if unmarshalErr := json.Unmarshal(op.ResponsePayload, &committed); unmarshalErr == nil {
+			return &committed, nil
+		}
+	}
 	return resp, nil
 }
 
@@ -624,12 +643,9 @@ func (s *medicationService) StopSchedule(
 	}
 
 	// 1. Verify access to target profile
-	profile, err := s.repo.FindProfileByID(ctx, profileID)
+	_, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID)
 	if err != nil {
 		return nil, err
-	}
-	if profile.OwnerAccountID != actorAccountID {
-		return nil, mederrors.ErrAccessDenied
 	}
 
 	// 2. Idempotency Check & Fingerprinting (Must precede OCC check)
@@ -745,7 +761,12 @@ func (s *medicationService) StopSchedule(
 	if err := s.repo.StopScheduleTx(ctx, op, scheduleID, profileID, req.ExpectedVersion, newRev, effectiveAt); err != nil {
 		return nil, err
 	}
-
+	if len(op.ResponsePayload) > 0 {
+		var committed dto.StopScheduleResponse
+		if unmarshalErr := json.Unmarshal(op.ResponsePayload, &committed); unmarshalErr == nil {
+			return &committed, nil
+		}
+	}
 	return resp, nil
 }
 

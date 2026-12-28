@@ -63,7 +63,7 @@ type Service interface {
 	CreateMeasurement(ctx context.Context, actorID, profileID, idempotencyKey string, req CreateMeasurementRequest) (*HealthRecordItem, error)
 	ListHealthRecords(ctx context.Context, actorID, profileID string, recordType, metricType, fromStr, toStr, cursor string, limit int) (*HealthRecordListResponse, error)
 	GetHealthRecordDetail(ctx context.Context, actorID, profileID, recordID, loc string) (*HealthRecordItem, error)
-	AmendMeasurement(ctx context.Context, actorID, profileID, recordID string, req AmendMeasurementRequest) (*HealthRecordItem, error)
+	AmendMeasurement(ctx context.Context, actorID, profileID, recordID, idempotencyKey string, req AmendMeasurementRequest) (*HealthRecordItem, error)
 	GetAnalysis(ctx context.Context, actorID, profileID string, periodDays int, endDateStr, loc string) (*AnalysisResponse, error)
 }
 
@@ -830,10 +830,14 @@ func (s *serviceImpl) GetHealthRecordDetail(ctx context.Context, actorID, profil
 }
 
 // AmendMeasurement validates input bounds and delegates atomic lock-merge-validate-update-revision to the repository.
-func (s *serviceImpl) AmendMeasurement(ctx context.Context, actorID, profileID, recordID string, req AmendMeasurementRequest) (*HealthRecordItem, error) {
+func (s *serviceImpl) AmendMeasurement(ctx context.Context, actorID, profileID, recordID, idempotencyKey string, req AmendMeasurementRequest) (*HealthRecordItem, error) {
 	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
 	if err != nil {
 		return nil, mapAuthzError(err)
+	}
+	key, err := validateIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return nil, err
 	}
 	validRecordID, err := validateUUID(recordID, "recordId")
 	if err != nil {
@@ -864,6 +868,16 @@ func (s *serviceImpl) AmendMeasurement(ctx context.Context, actorID, profileID, 
 		recordedForPtr = &parsed
 	}
 
+	payloadHash := hashPayload(struct {
+		ProfileID string                  `json:"profile_id"`
+		RecordID  string                  `json:"record_id"`
+		Req       AmendMeasurementRequest `json:"req"`
+	}{
+		ProfileID: access.ProfileID,
+		RecordID:  validRecordID,
+		Req:       req,
+	})
+
 	updated, err := s.repo.AmendMeasurementTx(ctx, AmendMeasurementPatch{
 		ProfileID:       access.ProfileID,
 		RecordID:        validRecordID,
@@ -875,6 +889,8 @@ func (s *serviceImpl) AmendMeasurement(ctx context.Context, actorID, profileID, 
 		Note:            notePtr,
 		RecordedForAt:   recordedForPtr,
 		Reason:          reason,
+		IdempotencyKey:  key,
+		PayloadHash:     payloadHash,
 		NowUTC:          nowUTC,
 		ValidateMerged:  validateMeasurementValues,
 	})

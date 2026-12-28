@@ -105,8 +105,8 @@ func RegisterRoutesWithLimiters(
 	}
 }
 
-// InitModule wires the auth repository, strategies, service, and handler layers using the provided DB connection pool and config.
-func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) *handler.AuthHandler {
+// InitModule wires the auth repository, strategies, service, and handler layers using the provided DB connection pool, config, and shared auth middleware.
+func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config, authMW gin.HandlerFunc) *handler.AuthHandler {
 	repo := repository.NewAuthRepository(db)
 	strategies := strategy.NewDefaultRegistry(cfg.GoogleClientID, nil)
 	svc := service.NewAuthServiceWithOTP(
@@ -123,7 +123,9 @@ func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config) *handler.Auth
 			Cooldown:    config.DefaultOTPCooldown,
 		},
 	)
-	authMW := middleware.RequireAuth(cfg.JWTSecret, repo)
+	if authMW == nil {
+		authMW = middleware.RequireAuth(cfg.JWTSecret, repo)
+	}
 	h := handler.NewAuthHandler(svc)
 	RegisterRoutesWithLimiters(router, h, defaultAuthRateLimiters(config.DefaultSecurityPolicy()), authMW)
 	return h
