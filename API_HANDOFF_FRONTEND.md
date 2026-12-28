@@ -44,6 +44,7 @@ Trong thư mục [`/postman`](./postman) của mã nguồn backend đã có sẵ
 | `HealMata_Flow_03_Dose_Events_And_Today.postman_collection.json` | **Flow 03 (`s04`, `s12`, `s13`) & Flow 09 (`s38`):** Lấy lịch Hôm nay, chi tiết lần dùng, ghi nhận Đã uống/Hiệu chỉnh, Idempotency retry/conflict, Lịch sử cursor & Tra kết quả Operation |
 | `HealMata_Flow_04_08_Health_And_Reminders.postman_collection.json` | **Flow 04 (`s14`, `s15`, `s29`, `s30`, `s31`) & Flow 08 (Reminders & Devices):** Check-in VI/EN giữ tiến độ, câu hỏi điều kiện `severity`, số đo nhập tay + revision, phân tích `analysis` 30 ngày, đồng bộ tùy chọn nhắc & đăng ký thiết bị |
 | `HealMata_Flow_12_AI_Reports.postman_collection.json` | **Flow 12 (`s32`, `s33`, `s34`, `s33-share`):** Tạo job báo cáo AI (`202 Accepted`), kiểm tra `end_date`/`scope`, danh sách job, chi tiết báo cáo VI/EN & tải file HTML A4 để xuất PDF |
+| `HealMata_Flow_05_06_07_Family_Grants.postman_collection.json` | **Flow 05, 06, 07 (`s05`–`s09`, `s16`, `s17`, `QA-02A`):** Mời 2 bước (`PENDING` → `ACCEPTED` → `ACTIVATED`), xem hồ sơ được chia sẻ, `GET /today` lọc theo `shared_sections`, thu hẹp quyền `reduce`, thu hồi `revoke` & chặn ngay `403 ACCESS_DENIED` |
 
 > [!TIP] **Cấu hình Collection Variables trong Postman (`HealMata_Auth_Contract`):**  
 > - **`baseUrl`**: `https://healthmata-api.onrender.com` *(hoặc `http://localhost:8080` khi chạy local — **KHÔNG** thêm `/api/v1` vào biến này)*.  
@@ -1903,3 +1904,131 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
 | `RETRY_NOT_ALLOWED` | 409 | Gọi `/retry` khi báo cáo đang `READY` hoặc chưa quá hạn treo | Ẩn nút thử lại khi báo cáo đã hoàn tất |
 | `OPERATION_KEY_REUSED` | 409 | Gửi trùng `Idempotency-Key` với payload khác ban đầu | Tạo UUID mới cho `Idempotency-Key` |
 | `AUTH_REQUIRED` / `ACCESS_DENIED` / `RESOURCE_NOT_FOUND` | 401 / 403 / 404 | Token hết hạn hoặc không có quyền với `profileId`/`reportId` | Refresh session hoặc quay lại danh sách |
+
+---
+
+# PHẦN 6: FLOW 05, 06, 07 — GIA ĐÌNH, MỜI NGƯỜI THÂN & PHÂN QUYỀN CAREGIVER
+*(Đối chiếu Prototype Flow 05: `s06`, `s07`, `s07-share`, `s08`, `s09`, `HM-POP-05`; Flow 06: `s05`, `s16`, `s12`, `s15`; Flow 07: `s17`, `s17-reduce`, `HM-POP-06`, `QA-02A`)*
+
+> [!IMPORTANT] **Quy tắc cốt lõi của Flow 05–07:**
+> 1. **1 chiều độc lập (`A → B`):** Cấp quyền cho B chăm sóc hồ sơ của A **không** tự động cho A xem hồ sơ của B.
+> 2. **Bắt tay 2 bước (`PENDING` → `ACCEPTED` → `ACTIVATED`):** Người nhận B bấm Chấp nhận ở `s08` mới chỉ đưa lời mời sang `ACCEPTED` (chưa có quyền). Chủ hồ sơ A đối chiếu `claimed_by_name` / `claimed_by_email_masked` ở `s09` rồi bấm Kích hoạt thì `access_grants` (`ACTIVE`) mới có hiệu lực.
+> 3. **5 cờ quyền (`GrantScopes`):** `{ "schedule", "medicine", "health", "write", "edit" }`. Bắt buộc bật ít nhất 1 quyền xem (`schedule`/`medicine`/`health`); nếu bật `write` hoặc `edit` thì bắt buộc bật `medicine` hoặc `health`.
+> 4. **Bảo toàn lịch sử:** Caregiver ghi nhận uống thuốc/số đo sẽ lưu `actor_account_id = B` trên `profile_id = A`. Khi bị thu hồi (`REVOKED`) hoặc tự rời (`LEFT`), dữ liệu đã ghi vẫn giữ nguyên.
+
+---
+
+## 1. Flow 05 — Tổng quan Gia đình & Lời mời (`s06`, `s07`, `s08`, `s09`)
+
+### 1.1. Lấy Tổng quan Gia đình (`s06`)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/overview`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`FAMILY_OVERVIEW_FOUND`):**
+  - Trả 4 mảng: `shared_by_me[]`, `shared_with_me[]`, `sent_invitations[]` (`PENDING`/`ACCEPTED` còn hạn), `received_invitations[]` (tự khớp theo email tài khoản đang đăng nhập).
+  - Trong `sent_invitations[]`, khi lời mời ở trạng thái `ACCEPTED`, có sẵn **`claimed_by_name`** và **`claimed_by_email_masked`** để chủ hồ sơ đối chiếu ở màn `s09`.
+
+### 1.2. Tạo Lời mời 2 bước (`s07` → `s07-share`)
+- **Method:** `POST`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/profiles/{profileId}/family/invitations`
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "recipient_name": "Minh",
+    "recipient_email": "caregiver@example.com",
+    "scopes": {
+      "schedule": true,
+      "medicine": true,
+      "health": true,
+      "write": true,
+      "edit": false
+    }
+  }
+  ```
+- **Validate DTO:** `recipient_email` chuẩn hóa chữ thường, không nhận dạng `"Tên <email>"` hay domain thiếu TLD (`@localhost`), tối đa 255 bytes; email chưa đăng ký tài khoản vẫn trả `201 Created` (chống lộ tài khoản tồn tại). Khi lỗi trả `422 VALIDATION_FAILED` kèm `error.fields` (`recipient_email`, `recipient_name`, `scopes`).
+- **Response `201 Created` (`FAMILY_INVITATION_CREATED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_01J...",
+      "invitation": {
+        "invitation_id": "inv_01J...",
+        "invite_code": "HM-EAZARWQ7",
+        "profile_id": "prof_01J...",
+        "profile_name": "Ngọc Mai",
+        "inviter_name": "Ngọc Mai",
+        "recipient_name": "Minh",
+        "recipient_email_masked": "c***@example.com",
+        "direction": "OUTGOING",
+        "scopes": { "schedule": true, "medicine": true, "health": true, "write": true, "edit": false },
+        "status": "PENDING",
+        "version": 1,
+        "expires_at": "2027-01-04T09:00:00Z"
+      }
+    },
+    "message": "FAMILY_INVITATION_CREATED"
+  }
+  ```
+
+### 1.3. Tra cứu Lời mời theo `invite_code` (`s08` — Read-Only)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/invitations/{inviteCode}`
+- **Headers:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (`FAMILY_INVITATION_FOUND`):** Trả `InvitationItem`. Nếu không phải người gửi hoặc đúng email người nhận → `403 ACCESS_DENIED`. Nếu hết hạn → `410 INVITATION_EXPIRED`.
+
+### 1.4. Chấp nhận / Từ chối / Kích hoạt / Hủy Lời mời (`s08`, `s09`, `HM-POP-05`)
+Tất cả yêu cầu `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, và body `{ "expected_version": <int >= 1> }`:
+- **Người nhận Chấp nhận (`s08`):** `POST /api/v1/family/invitations/{invitationId}/accept` → `200 OK` (`FAMILY_INVITATION_ACCEPTED`), `status: "ACCEPTED"`, `version: 2`, kèm `claimed_by_name`, `claimed_by_email_masked`.
+- **Người nhận Từ chối:** `POST /api/v1/family/invitations/{invitationId}/decline` → `200 OK` (`FAMILY_INVITATION_DECLINED`), `status: "DECLINED"`.
+- **Chủ hồ sơ Kích hoạt (`s09`):** `POST /api/v1/family/invitations/{invitationId}/activate` (`expected_version: 2`) → `200 OK` (`FAMILY_GRANT_ACTIVATED`), trả về `invitation` (`ACTIVATED`) và **`grant`** (`status: "ACTIVE"`, `version: 1` hoặc nâng `version` tại chỗ nếu đã có grant `ACTIVE`).
+- **Chủ hồ sơ Hủy lời mời:** `POST /api/v1/family/invitations/{invitationId}/cancel` → `200 OK` (`FAMILY_INVITATION_CANCELED`).
+
+---
+
+## 2. Flow 06 — Chế độ Xem Caregiver (`s05`, `s16`, `s12`, `s15`)
+
+- **`GET /api/v1/profiles` (`s05`):** Tự động trả về cả hồ sơ tự sở hữu (`access_role: "OWNER"`) lẫn hồ sơ được chia sẻ đang `ACTIVE` (`access_role: "CAREGIVER"`, kèm `grant_id`, `grant_version`, `scopes`).
+- **`GET /api/v1/profiles/{profileId}/today` (`s16`):** Trả thêm object `shared_sections`: `{ "schedule": bool, "medicine": bool, "health": bool, "write": bool, "edit": bool }` và **chỉ truy vấn** những phần Caregiver được cấp phép (ẩn hoàn toàn dữ liệu thuốc/số đo nếu cờ tương ứng `false`).
+- **Tạo/Sửa dữ liệu:** Dùng lại toàn bộ API Flow 02, 03, 04 (Medication, Dose Event, Health Check-in/Measurement). Backend tự kiểm tra scope (`WRITE_MEDICINE`, `EDIT_MEDICINE`, `WRITE_HEALTH`, `EDIT_HEALTH`), thiếu quyền trả `403 ACCESS_DENIED`.
+
+---
+
+## 3. Flow 07 — Quản lý Quyền, Thu hẹp, Thu hồi & Rời đi (`s17`, `s17-reduce`, `HM-POP-06`, `QA-02A`)
+
+### 3.1. Chi tiết Grant & Lịch sử thay đổi (`s17`)
+- **Method:** `GET`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/grants/{grantId}`
+- **Response `200 OK` (`FAMILY_GRANT_FOUND`):** Trả `{ "grant": {...}, "revisions": [...] }` (chỉ Owner hoặc Grantee xem được).
+
+### 3.2. Thu hẹp quyền ngay lập tức (`s17-reduce`)
+- **Method:** `PATCH`
+- **Route:** `https://healthmata-api.onrender.com/api/v1/family/grants/{grantId}/reduce`
+- **Request Body:**
+  ```json
+  {
+    "expected_version": 1,
+    "scopes": { "schedule": true, "medicine": true, "health": false, "write": false, "edit": false }
+  }
+  ```
+  > *(Chỉ được giữ nguyên hoặc tắt bớt cờ; nếu bật thêm cờ mới sẽ trả `422 VALIDATION_FAILED`. Muốn cấp thêm quyền phải gửi lời mời mới ở `s07`.)*
+- **Response `200 OK` (`FAMILY_GRANT_REDUCED`):** Trả `grant` với `version` tăng lên `2`.
+
+### 3.3. Thu hồi quyền (`s17` + `HM-POP-06`) & Caregiver Tự rời đi
+- **Chủ hồ sơ Thu hồi:** `POST /api/v1/family/grants/{grantId}/revoke` với `{ "expected_version": <int> }` → `200 OK` (`FAMILY_GRANT_REVOKED`, `status: "REVOKED"`).
+- **Caregiver Tự rời đi:** `POST /api/v1/family/grants/{grantId}/leave` với `{ "expected_version": <int> }` → `200 OK` (`FAMILY_GRANT_LEFT`, `status: "LEFT"`).
+- **Hiệu lực tức thì (`QA-02A`):** Ngay sau khi `REVOKED` hoặc `LEFT`, mọi request của Caregiver tới `/profiles/{profileId}/*` hoặc `/operations/{operationId}` của hồ sơ đó lập tức bị chặn với `403 ACCESS_DENIED`.
+
+---
+
+## 4. Bảng Mã Lỗi Chuẩn Hóa (Flow 05–07)
+| Error Code | HTTP | Nguyên nhân | Hướng dẫn xử lý cho Frontend |
+| :--- | :---: | :--- | :--- |
+| `VALIDATION_FAILED` | 422 | Sai format `recipient_email`, `recipient_name`, `scopes`, `expected_version <= 0`, hoặc cố tăng quyền trong `/reduce` | Đọc `error.fields` (`recipient_email`, `recipient_name`, `invite_code`, `scopes`, `expected_version`) để hiển thị lỗi inline |
+| `ACCESS_DENIED` | 403 | Không phải Owner/Recipient hợp lệ hoặc Grant vừa bị `REVOKED`/`LEFT` | Đá về danh sách hồ sơ `s05` và làm mới `GET /profiles` |
+| `RESOURCE_NOT_FOUND` | 404 | `profileId`, `inviteCode`, `invitationId`, hoặc `grantId` không tồn tại | Hiển thị thông báo không tìm thấy |
+| `VERSION_CONFLICT` | 409 | `expected_version` không khớp trạng thái mới nhất | Gọi lại `GET /family/overview` hoặc `GET /family/grants/{grantId}` |
+| `RESOURCE_STATE_CONFLICT` | 409 | Thao tác sai trạng thái (vd: kích hoạt lời mời chưa `ACCEPTED`, hủy lời mời đã `ACTIVATED`) | Làm mới màn hình hiện tại |
+| `OPERATION_KEY_REUSED` | 409 | Trùng `Idempotency-Key` với payload khác ban đầu | Tạo UUID mới |
+| `INVITATION_EXPIRED` | 410 | Lời mời đã quá hạn `7 ngày` | Báo hết hạn và đề nghị chủ hồ sơ gửi lại lời mời mới |
