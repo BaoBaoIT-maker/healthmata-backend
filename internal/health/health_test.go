@@ -30,21 +30,27 @@ type stubAuthorizer struct {
 	timezone string
 }
 
-func (a *stubAuthorizer) AuthorizeProfile(_ context.Context, actorAccountID, profileID string) (*authz.ProfileAccess, error) {
+func (a *stubAuthorizer) AuthorizeProfile(ctx context.Context, actorAccountID, profileID string) (*authz.ProfileAccess, error) {
+	return a.AuthorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeOwnerOnly)
+}
+
+func (a *stubAuthorizer) AuthorizeProfileScope(_ context.Context, actorAccountID, profileID string, required authz.Scope) (*authz.ProfileAccess, error) {
 	if actorAccountID == "" {
 		return nil, authz.ErrAuthRequired
 	}
 	if !id.IsValidUUID(profileID) {
 		return nil, authz.ErrInvalidProfileID
 	}
-	if actorAccountID != a.ownerID {
-		return nil, authz.ErrProfileForbidden
+	if actorAccountID == a.ownerID {
+		return &authz.ProfileAccess{
+			ProfileID:      profileID,
+			OwnerAccountID: a.ownerID,
+			Timezone:       a.timezone,
+			IsOwner:        true,
+			Scopes:         authz.AllScopes(),
+		}, nil
 	}
-	return &authz.ProfileAccess{
-		ProfileID:      profileID,
-		OwnerAccountID: a.ownerID,
-		Timezone:       a.timezone,
-	}, nil
+	return nil, authz.ErrProfileForbidden
 }
 
 type memOperation struct {
@@ -1135,5 +1141,79 @@ func TestLiveGeminiCheckinSelectorFromEnv(t *testing.T) {
 	}
 	if !afterCore.ReadyForReview && afterCore.NextQuestion == nil {
 		t.Fatalf("expected either next_question or ready_for_review=true")
+	}
+}
+
+type scopedStubAuthorizer struct {
+	ownerID string
+	grants  map[string]authz.GrantScopes
+}
+
+func (a *scopedStubAuthorizer) AuthorizeProfile(ctx context.Context, actorAccountID, profileID string) (*authz.ProfileAccess, error) {
+	return a.AuthorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeOwnerOnly)
+}
+
+func (a *scopedStubAuthorizer) AuthorizeProfileScope(_ context.Context, actorAccountID, profileID string, required authz.Scope) (*authz.ProfileAccess, error) {
+	if actorAccountID == a.ownerID {
+		return &authz.ProfileAccess{ProfileID: profileID, OwnerAccountID: a.ownerID, Timezone: authz.DefaultProfileTimezone, IsOwner: true, Scopes: authz.AllScopes()}, nil
+	}
+	sc, ok := a.grants[actorAccountID]
+	if !ok || !sc.Satisfies(required) {
+		return nil, authz.ErrProfileForbidden
+	}
+	return &authz.ProfileAccess{ProfileID: profileID, OwnerAccountID: a.ownerID, Timezone: authz.DefaultProfileTimezone, IsOwner: false, Scopes: sc}, nil
+}
+
+func TestHealthFlow06_CaregiverScopeEnforcement(t *testing.T) {
+	ownerID := id.NewUUID()
+	caregiverWriterID := id.NewUUID()
+	caregiverNoHealthID := id.NewUUID()
+	profileID := id.NewUUID()
+	now := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC)
+
+	repo := newMemHealthRepo()
+	auth := &scopedStubAuthorizer{
+		ownerID: ownerID,
+		grants: map[string]authz.GrantScopes{
+			caregiverWriterID:   {Health: true, Write: true, Edit: false},
+			caregiverNoHealthID: {Schedule: true, Medicine: true, Write: true},
+		},
+	}
+	svc := NewService(repo, auth, catalog.NewRuleBasedQuestionSelector()).(*serviceImpl)
+	svc.nowFn = func() time.Time { return now }
+	ctx := context.Background()
+
+	// Caregiver with health=true, write=true, edit=false can create a measurement (recorded with actor=caregiver)
+	bpSys := 122.0
+	bpDia := 78.0
+	recTime := now.Format(time.RFC3339)
+	created, err := svc.CreateMeasurement(ctx, caregiverWriterID, profileID, "cg-m1", CreateMeasurementRequest{
+		MetricType:     MetricBloodPressure,
+		ValuePrimary:   &bpSys,
+		ValueSecondary: &bpDia,
+		Unit:           UnitBloodPressure,
+		RecordedForAt:  &recTime,
+	})
+	if err != nil {
+		t.Fatalf("expected caregiver with WRITE_HEALTH to create measurement, got %v", err)
+	}
+	if created.ActorAccountID != caregiverWriterID || created.ProfileID != profileID {
+		t.Fatalf("expected actor=%s profile=%s, got actor=%s profile=%s", caregiverWriterID, profileID, created.ActorAccountID, created.ProfileID)
+	}
+
+	// Same caregiver WITHOUT edit=true must get ErrAccessDenied when amending
+	newSys := 130.0
+	if _, err := svc.AmendMeasurement(ctx, caregiverWriterID, profileID, created.ID, "cg-amend-1", AmendMeasurementRequest{
+		ExpectedVersion: created.Version,
+		ValuePrimary:    &newSys,
+		ValueSecondary:  &bpDia,
+		Reason:          "typo correction",
+	}); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied for caregiver without EDIT_HEALTH, got %v", err)
+	}
+
+	// Caregiver WITHOUT health=true must get ErrAccessDenied when starting check-in session
+	if _, err := svc.CreateCheckinSession(ctx, caregiverNoHealthID, profileID, "cg-sess-1", "vi"); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied for caregiver without WRITE_HEALTH on check-in, got %v", err)
 	}
 }

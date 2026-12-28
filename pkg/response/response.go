@@ -32,6 +32,10 @@ var knownValidationFields = []string{
 	"limit",
 	"date",
 	"cursor",
+	"recipient_email",
+	"recipient_name",
+	"invite_code",
+	"scopes",
 }
 
 // ExtractValidationFields scans a validation error message for canonical API field names

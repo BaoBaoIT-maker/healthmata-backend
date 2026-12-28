@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"healthmata/internal/config"
+	"healthmata/pkg/authz"
 	"healthmata/pkg/middleware"
 	"healthmata/pkg/response"
 )
@@ -23,7 +24,7 @@ const (
 	BucketProfileWrite = "profile-write"
 
 	ContextKeyUserID    = "userID"
-	DefaultTimezone     = "Asia/Ho_Chi_Minh"
+	DefaultTimezone     = authz.DefaultProfileTimezone
 	MaxDisplayNameRunes = 255
 
 	MessageProfilesFound  = "PROFILES_FOUND"
@@ -42,14 +43,23 @@ const (
 
 var ErrNilDB = errors.New("database connection is not initialized")
 
-// Profile represents a care-recipient profile owned by an authenticated user account.
+const (
+	AccessRoleOwner     = authz.AccessRoleOwner
+	AccessRoleCaregiver = authz.AccessRoleCaregiver
+)
+
+// Profile represents a care-recipient profile owned by or actively shared with the authenticated account (s05).
 type Profile struct {
-	ID             string    `json:"profile_id"`
-	OwnerAccountID string    `json:"owner_account_id"`
-	DisplayName    string    `json:"display_name"`
-	Timezone       string    `json:"timezone"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string             `json:"profile_id"`
+	OwnerAccountID string             `json:"owner_account_id"`
+	DisplayName    string             `json:"display_name"`
+	Timezone       string             `json:"timezone"`
+	AccessRole     string             `json:"access_role,omitempty"`
+	GrantID        string             `json:"grant_id,omitempty"`
+	GrantVersion   int                `json:"grant_version,omitempty"`
+	Scopes         *authz.GrantScopes `json:"scopes,omitempty"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
 }
 
 // CreateProfileRequest represents the request payload for POST /profiles.
@@ -83,13 +93,25 @@ func (r *pgRepository) ListByOwner(ctx context.Context, ownerAccountID string) (
 		return nil, ErrNilDB
 	}
 
+	// Single UNION ALL query returning owned profiles plus active shared profiles (s05).
 	const query = `
-		SELECT id, owner_account_id, display_name, timezone, created_at, updated_at
-		FROM profiles
-		WHERE owner_account_id = $1::uuid
+		SELECT
+			p.id, p.owner_account_id, p.display_name, p.timezone, p.created_at, p.updated_at,
+			$2::text AS access_role, NULL::text AS grant_id, 0 AS grant_version,
+			TRUE, TRUE, TRUE, TRUE, TRUE
+		FROM profiles p
+		WHERE p.owner_account_id = $1::uuid
+		UNION ALL
+		SELECT
+			p.id, p.owner_account_id, p.display_name, p.timezone, p.created_at, p.updated_at,
+			$3::text AS access_role, g.id::text AS grant_id, g.version AS grant_version,
+			g.can_view_schedule, g.can_view_medicine, g.can_view_health, g.can_write, g.can_edit
+		FROM access_grants g
+		JOIN profiles p ON p.id = g.profile_id
+		WHERE g.grantee_account_id = $1::uuid AND g.status = $4
 		ORDER BY created_at ASC
 	`
-	rows, err := r.db.QueryContext(ctx, query, ownerAccountID)
+	rows, err := r.db.QueryContext(ctx, query, ownerAccountID, AccessRoleOwner, AccessRoleCaregiver, authz.GrantStatusActive)
 	if err != nil {
 		return nil, fmt.Errorf("list profiles failed: %w", err)
 	}
@@ -99,6 +121,9 @@ func (r *pgRepository) ListByOwner(ctx context.Context, ownerAccountID string) (
 	items := make([]Profile, 0)
 	for rows.Next() {
 		var p Profile
+		var grantID sql.NullString
+		var grantVersion int
+		var sc authz.GrantScopes
 		if err := rows.Scan(
 			&p.ID,
 			&p.OwnerAccountID,
@@ -106,8 +131,21 @@ func (r *pgRepository) ListByOwner(ctx context.Context, ownerAccountID string) (
 			&p.Timezone,
 			&p.CreatedAt,
 			&p.UpdatedAt,
+			&p.AccessRole,
+			&grantID,
+			&grantVersion,
+			&sc.Schedule,
+			&sc.Medicine,
+			&sc.Health,
+			&sc.Write,
+			&sc.Edit,
 		); err != nil {
 			return nil, fmt.Errorf("scan profile failed: %w", err)
+		}
+		if p.AccessRole == AccessRoleCaregiver && grantID.Valid {
+			p.GrantID = grantID.String
+			p.GrantVersion = grantVersion
+			p.Scopes = &sc
 		}
 		items = append(items, p)
 	}

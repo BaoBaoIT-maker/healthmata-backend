@@ -54,6 +54,8 @@ var expectedFiles = []string{
 	"000013_create_report_tables.down.sql",
 	"000014_hardening_constraints_and_indexes.up.sql",
 	"000014_hardening_constraints_and_indexes.down.sql",
+	"000015_create_family_and_access_grants.up.sql",
+	"000015_create_family_and_access_grants.down.sql",
 }
 
 var expectedTables = []string{
@@ -78,6 +80,9 @@ var expectedTables = []string{
 	"device_registrations",
 	"report_jobs",
 	"ai_report_generations",
+	"family_invitations",
+	"access_grants",
+	"access_grant_revisions",
 }
 
 var expectedIndexes = []string{
@@ -111,6 +116,14 @@ var expectedIndexes = []string{
 	"idx_report_jobs_profile_created",
 	"idx_report_jobs_status_updated",
 	"idx_ai_report_generations_report",
+	"uq_family_invitations_code",
+	"idx_family_invitations_profile_open",
+	"idx_family_invitations_email_open",
+	"uq_access_grants_active",
+	"idx_access_grants_grantee_active",
+	"idx_access_grants_owner_active",
+	"uq_access_grant_revisions_version",
+	"idx_access_grant_revisions_grant",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.

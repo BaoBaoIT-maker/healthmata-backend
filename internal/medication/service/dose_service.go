@@ -40,31 +40,39 @@ func (s *medicationService) ensureDoseRepo() error {
 	return nil
 }
 
-// authorizeProfile verifies authentication, profile existence, and ownership via shared pkg/authz
-// when wired, falling back to repo.FindProfileByID for legacy unit-test constructors.
+// authorizeProfile verifies owner-only access via shared pkg/authz when wired.
 func (s *medicationService) authorizeProfile(ctx context.Context, actorAccountID, profileID string) (*model.Profile, *time.Location, string, error) {
+	profile, loc, tzName, _, err := s.authorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeOwnerOnly)
+	return profile, loc, tzName, err
+}
+
+// authorizeProfileScope verifies authentication, profile existence, and ownership or active grant
+// satisfying requiredScope via shared pkg/authz when wired.
+func (s *medicationService) authorizeProfileScope(ctx context.Context, actorAccountID, profileID string, required authz.Scope) (*model.Profile, *time.Location, string, *authz.ProfileAccess, error) {
 	if actorAccountID == "" {
-		return nil, nil, "", mederrors.ErrAuthRequired
+		return nil, nil, "", nil, mederrors.ErrAuthRequired
 	}
 	if strings.TrimSpace(profileID) == "" {
-		return nil, nil, "", mederrors.ErrValidationFailed
+		return nil, nil, "", nil, mederrors.ErrValidationFailed
 	}
 
-	var profile *model.Profile
+	var (
+		profile *model.Profile
+		access  *authz.ProfileAccess
+	)
 	if s.author != nil {
-		access, err := s.author.AuthorizeProfile(ctx, actorAccountID, profileID)
+		var err error
+		access, err = s.author.AuthorizeProfileScope(ctx, actorAccountID, profileID, required)
 		if err != nil {
 			switch {
 			case errors.Is(err, authz.ErrAuthRequired):
-				return nil, nil, "", mederrors.ErrAuthRequired
-			case errors.Is(err, authz.ErrInvalidProfileID):
-				return nil, nil, "", mederrors.ErrProfileNotFound
-			case errors.Is(err, authz.ErrProfileNotFound):
-				return nil, nil, "", mederrors.ErrProfileNotFound
+				return nil, nil, "", nil, mederrors.ErrAuthRequired
+			case errors.Is(err, authz.ErrInvalidProfileID), errors.Is(err, authz.ErrProfileNotFound):
+				return nil, nil, "", nil, mederrors.ErrProfileNotFound
 			case errors.Is(err, authz.ErrProfileForbidden):
-				return nil, nil, "", mederrors.ErrAccessDenied
+				return nil, nil, "", nil, mederrors.ErrAccessDenied
 			default:
-				return nil, nil, "", err
+				return nil, nil, "", nil, err
 			}
 		}
 		profile = &model.Profile{
@@ -76,10 +84,17 @@ func (s *medicationService) authorizeProfile(ctx context.Context, actorAccountID
 		var err error
 		profile, err = s.repo.FindProfileByID(ctx, profileID)
 		if err != nil {
-			return nil, nil, "", err
+			return nil, nil, "", nil, err
 		}
 		if profile.OwnerAccountID != actorAccountID {
-			return nil, nil, "", mederrors.ErrAccessDenied
+			return nil, nil, "", nil, mederrors.ErrAccessDenied
+		}
+		access = &authz.ProfileAccess{
+			ProfileID:      profile.ID,
+			OwnerAccountID: profile.OwnerAccountID,
+			Timezone:       profile.Timezone,
+			IsOwner:        true,
+			Scopes:         authz.AllScopes(),
 		}
 	}
 
@@ -92,14 +107,14 @@ func (s *medicationService) authorizeProfile(ctx context.Context, actorAccountID
 		tzName = model.DefaultTimezone
 		loc, _ = time.LoadLocation(tzName)
 	}
-	return profile, loc, tzName, nil
+	return profile, loc, tzName, access, nil
 }
 
 func (s *medicationService) GetToday(ctx context.Context, actorAccountID, profileID, dateStr string) (*dto.TodayResponse, error) {
 	if err := s.ensureDoseRepo(); err != nil {
 		return nil, err
 	}
-	_, loc, tzName, err := s.authorizeProfile(ctx, actorAccountID, profileID)
+	_, loc, tzName, access, err := s.authorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeAnyRead)
 	if err != nil {
 		return nil, err
 	}
@@ -120,53 +135,67 @@ func (s *medicationService) GetToday(ctx context.Context, actorAccountID, profil
 	startUTC := targetDate.UTC()
 	endUTC := targetDate.AddDate(0, 0, 1).UTC()
 
-	rows, err := s.doseRepo.ListTodayOccurrences(ctx, profileID, startUTC, endUTC)
-	if err != nil {
-		return nil, err
-	}
+	canViewMed := access.IsOwner || access.Scopes.Medicine
+	canViewHealth := access.IsOwner || access.Scopes.Health
 
-	items := make([]dto.TodayOccurrenceItem, 0, len(rows))
+	items := make([]dto.TodayOccurrenceItem, 0)
 	var summary dto.TodaySummary
-	summary.Total = len(rows)
 
-	for _, r := range rows {
-		reportStatus := repository.ReportStatusForOccurrence(r.Occurrence.Status)
-		switch reportStatus {
-		case model.ReportStatusConfirmed:
-			summary.Confirmed++
-		case model.ReportStatusSkipped:
-			summary.Skipped++
-		default:
-			summary.Unconfirmed++
+	if canViewMed {
+		rows, err := s.doseRepo.ListTodayOccurrences(ctx, profileID, startUTC, endUTC)
+		if err != nil {
+			return nil, err
 		}
+		summary.Total = len(rows)
+		items = make([]dto.TodayOccurrenceItem, 0, len(rows))
 
-		items = append(items, dto.TodayOccurrenceItem{
-			OccurrenceID:    r.Occurrence.ID,
-			ScheduleID:      r.Occurrence.ScheduleID,
-			ScheduleVersion: r.Occurrence.ScheduleVersion,
-			MedicationName:  r.MedName,
-			Instructions:    r.Instructions,
-			ScheduledAt:     r.Occurrence.ScheduledAt.UTC().Format(time.RFC3339),
-			Timezone:        r.Occurrence.Timezone,
-			Status:          r.Occurrence.Status,
-			ReportStatus:    reportStatus,
-			Version:         r.Occurrence.Version,
-			CurrentEvent:    mapDoseEventSummary(r.CurrentEvent),
-			AllowedActions:  allowedActionsForOccurrence(r.Occurrence.Status),
-		})
+		for _, r := range rows {
+			reportStatus := repository.ReportStatusForOccurrence(r.Occurrence.Status)
+			switch reportStatus {
+			case model.ReportStatusConfirmed:
+				summary.Confirmed++
+			case model.ReportStatusSkipped:
+				summary.Skipped++
+			default:
+				summary.Unconfirmed++
+			}
+
+			items = append(items, dto.TodayOccurrenceItem{
+				OccurrenceID:    r.Occurrence.ID,
+				ScheduleID:      r.Occurrence.ScheduleID,
+				ScheduleVersion: r.Occurrence.ScheduleVersion,
+				MedicationName:  r.MedName,
+				Instructions:    r.Instructions,
+				ScheduledAt:     r.Occurrence.ScheduledAt.UTC().Format(time.RFC3339),
+				Timezone:        r.Occurrence.Timezone,
+				Status:          r.Occurrence.Status,
+				ReportStatus:    reportStatus,
+				Version:         r.Occurrence.Version,
+				CurrentEvent:    mapDoseEventSummary(r.CurrentEvent),
+				AllowedActions:  filterAllowedActions(allowedActionsForOccurrence(r.Occurrence.Status), access),
+			})
+		}
 	}
 
 	resp := &dto.TodayResponse{
 		ProfileID: profileID,
 		Date:      targetDate.Format(DateFormatYMD),
 		Timezone:  tzName,
-		Summary:   summary,
-		Items:     items,
+		SharedSections: &dto.TodaySharedSections{
+			Medicine: canViewMed,
+			Health:   canViewHealth,
+		},
+		Summary: summary,
+		Items:   items,
 	}
 	if s.todayEnricher != nil {
 		if hs, rs, enrichErr := s.todayEnricher.LoadTodayExtras(ctx, actorAccountID, profileID, startUTC, endUTC); enrichErr == nil {
-			resp.HealthSummary = hs
-			resp.ReminderSummary = rs
+			if canViewHealth {
+				resp.HealthSummary = hs
+			}
+			if access.IsOwner {
+				resp.ReminderSummary = rs
+			}
 		}
 	}
 	return resp, nil
@@ -176,7 +205,8 @@ func (s *medicationService) GetOccurrenceDetail(ctx context.Context, actorAccoun
 	if err := s.ensureDoseRepo(); err != nil {
 		return nil, err
 	}
-	if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID); err != nil {
+	_, _, _, access, err := s.authorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeViewMedicine)
+	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(occurrenceID) == "" {
@@ -211,7 +241,7 @@ func (s *medicationService) GetOccurrenceDetail(ctx context.Context, actorAccoun
 		Version:         detail.Occurrence.Version,
 		CurrentEvent:    current,
 		Events:          events,
-		AllowedActions:  allowedActionsForOccurrence(detail.Occurrence.Status),
+		AllowedActions:  filterAllowedActions(allowedActionsForOccurrence(detail.Occurrence.Status), access),
 	}, nil
 }
 
@@ -223,7 +253,12 @@ func (s *medicationService) RecordDoseEvent(
 	if err := s.ensureDoseRepo(); err != nil {
 		return nil, err
 	}
-	if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID); err != nil {
+	requiredScope := authz.ScopeWriteMedicine
+	switch strings.ToUpper(strings.TrimSpace(req.Type)) {
+	case model.DoseEventAmend, model.DoseEventUnconfirm:
+		requiredScope = authz.ScopeEditMedicine
+	}
+	if _, _, _, _, err := s.authorizeProfileScope(ctx, actorAccountID, profileID, requiredScope); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(occurrenceID) == "" {
@@ -309,7 +344,7 @@ func (s *medicationService) GetDoseHistory(
 	if err := s.ensureDoseRepo(); err != nil {
 		return nil, err
 	}
-	_, loc, tzName, err := s.authorizeProfile(ctx, actorAccountID, profileID)
+	_, loc, tzName, _, err := s.authorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeViewMedicine)
 	if err != nil {
 		return nil, err
 	}
@@ -397,9 +432,9 @@ func (s *medicationService) GetOperationStatus(ctx context.Context, actorAccount
 	if op == nil {
 		return nil, mederrors.ErrOperationNotFound
 	}
-	// QA-02A: re-verify actor still holds access to the target profile before disclosing operation results.
+	// QA-02A: re-verify actor still holds read access to the target profile before disclosing operation results.
 	if op.ProfileID != nil && strings.TrimSpace(*op.ProfileID) != "" {
-		if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, *op.ProfileID); err != nil {
+		if _, _, _, _, err := s.authorizeProfileScope(ctx, actorAccountID, *op.ProfileID, authz.ScopeAnyRead); err != nil {
 			return nil, err
 		}
 	}
@@ -483,6 +518,26 @@ func validateDoseTimingWindow(scheduledAt time.Time, reportedAt *time.Time, nowU
 		return fmt.Errorf("%w: reported_taken_at is outside the allowed backfill window", mederrors.ErrValidationFailed)
 	}
 	return nil
+}
+
+func filterAllowedActions(actions []string, access *authz.ProfileAccess) []string {
+	if access == nil || access.IsOwner {
+		return actions
+	}
+	out := make([]string, 0, len(actions))
+	for _, a := range actions {
+		switch a {
+		case model.DoseEventConfirmTaken, model.DoseEventSkip:
+			if access.Scopes.Write {
+				out = append(out, a)
+			}
+		case model.DoseEventAmend, model.DoseEventUnconfirm:
+			if access.Scopes.Edit {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 func allowedActionsForOccurrence(status string) []string {

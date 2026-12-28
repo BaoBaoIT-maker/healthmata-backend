@@ -167,11 +167,18 @@ type TodayReminderSummary struct {
 	LeadTimeMinutes int  `json:"lead_time_minutes"`
 }
 
+// TodaySharedSections tells the frontend (s16) whether each domain is shared with the current viewer.
+type TodaySharedSections struct {
+	Medicine bool `json:"medicine"`
+	Health   bool `json:"health"`
+}
+
 // TodayResponse represents the response payload for GET /profiles/{profileId}/today.
 type TodayResponse struct {
 	ProfileID       string                `json:"profile_id"`
 	Date            string                `json:"date"`
 	Timezone        string                `json:"timezone"`
+	SharedSections  *TodaySharedSections  `json:"shared_sections,omitempty"`
 	Summary         TodaySummary          `json:"summary"`
 	Items           []TodayOccurrenceItem `json:"items"`
 	HealthSummary   *TodayHealthSummary   `json:"health_summary,omitempty"`

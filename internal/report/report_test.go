@@ -22,7 +22,11 @@ import (
 
 type stubAuthz struct{ ownerID string }
 
-func (a *stubAuthz) AuthorizeProfile(_ context.Context, actorID, profileID string) (*authz.ProfileAccess, error) {
+func (a *stubAuthz) AuthorizeProfile(ctx context.Context, actorID, profileID string) (*authz.ProfileAccess, error) {
+	return a.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeOwnerOnly)
+}
+
+func (a *stubAuthz) AuthorizeProfileScope(_ context.Context, actorID, profileID string, _ authz.Scope) (*authz.ProfileAccess, error) {
 	if actorID == "" {
 		return nil, authz.ErrAuthRequired
 	}
@@ -32,7 +36,7 @@ func (a *stubAuthz) AuthorizeProfile(_ context.Context, actorID, profileID strin
 	if actorID != a.ownerID {
 		return nil, authz.ErrProfileForbidden
 	}
-	return &authz.ProfileAccess{ProfileID: profileID, OwnerAccountID: a.ownerID, Timezone: "Asia/Ho_Chi_Minh"}, nil
+	return &authz.ProfileAccess{ProfileID: profileID, OwnerAccountID: a.ownerID, Timezone: "Asia/Ho_Chi_Minh", IsOwner: true, Scopes: authz.AllScopes()}, nil
 }
 
 type stubHealthReader struct {

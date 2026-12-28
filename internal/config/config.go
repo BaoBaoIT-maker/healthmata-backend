@@ -116,6 +116,12 @@ const (
 	RateLimitReportWriteRequests = 10
 	RateLimitReportWriteWindow   = 1 * time.Minute
 
+	RateLimitFamilyReadRequests = 60
+	RateLimitFamilyReadWindow   = 1 * time.Minute
+
+	RateLimitFamilyWriteRequests = 20
+	RateLimitFamilyWriteWindow   = 1 * time.Minute
+
 	// Flow 03 dose event & history bounds (zero hard-coded magic numbers in medication service)
 	DoseMaxFutureClockSkew     = 5 * time.Minute
 	DoseEarlyConfirmWindow     = 2 * time.Hour
@@ -194,6 +200,14 @@ const (
 	AuthStatusCacheTTL             = 30 * time.Second
 	AuthStatusCacheMaxEntries      = 5000
 	MedicationBatchInsertChunkSize = 500
+
+	// Flow 05–07 family invitations and access grants bounds (Phase 4.1)
+	FamilyInviteTTL                  = 72 * time.Hour
+	FamilyInviteCodeLength           = 8
+	FamilyInviteCodePrefix           = "HM-"
+	FamilyInviteCodeAlphabet         = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	FamilyMaxPendingInvitesPerProfile = 20
+	FamilyMaxRecipientNameRunes      = 120
 )
 
 // AllowedAnalysisPeriodDays returns the supported Flow 04/12 report/analysis periods in days.
@@ -236,6 +250,8 @@ type SecurityPolicy struct {
 	ReminderWrite       RateLimitRule
 	ReportRead          RateLimitRule
 	ReportWrite         RateLimitRule
+	FamilyRead          RateLimitRule
+	FamilyWrite         RateLimitRule
 }
 
 // DefaultSecurityPolicy returns the canonical code-defined security configuration for HealMata.
@@ -267,6 +283,8 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		ReminderWrite:       RateLimitRule{MaxRequests: RateLimitReminderWriteRequests, Window: RateLimitReminderWriteWindow},
 		ReportRead:          RateLimitRule{MaxRequests: RateLimitReportReadRequests, Window: RateLimitReportReadWindow},
 		ReportWrite:         RateLimitRule{MaxRequests: RateLimitReportWriteRequests, Window: RateLimitReportWriteWindow},
+		FamilyRead:          RateLimitRule{MaxRequests: RateLimitFamilyReadRequests, Window: RateLimitFamilyReadWindow},
+		FamilyWrite:         RateLimitRule{MaxRequests: RateLimitFamilyWriteRequests, Window: RateLimitFamilyWriteWindow},
 	}
 }
 

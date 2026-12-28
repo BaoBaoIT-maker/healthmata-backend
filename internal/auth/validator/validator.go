@@ -2,16 +2,17 @@ package validator
 
 import (
 	"errors"
-	"net/mail"
 	"unicode"
 	"unicode/utf8"
+
+	pkgvalidator "healthmata/pkg/validator"
 )
 
 const (
 	// MinPasswordRunes and MaxPasswordBytes enforce modern strength while respecting bcrypt's 72-byte ceiling.
 	MinPasswordRunes = 8
 	MaxPasswordBytes = 72
-	MaxEmailBytes    = 255
+	MaxEmailBytes    = pkgvalidator.MaxEmailBytes
 	MaxFullNameRunes = 255
 )
 
@@ -21,13 +22,10 @@ var (
 	ErrFullNameTooLong = errors.New("full_name exceeds maximum length")
 )
 
-// ValidateEmail ensures normalizedEmail is a bare RFC email address without display names or angle brackets.
+// ValidateEmail ensures normalizedEmail is a bare RFC email address without display names, angle brackets, or invalid domains.
 func ValidateEmail(normalizedEmail string) error {
-	if normalizedEmail == "" || len(normalizedEmail) > MaxEmailBytes {
-		return ErrInvalidEmail
-	}
-	addr, err := mail.ParseAddress(normalizedEmail)
-	if err != nil || addr.Address != normalizedEmail {
+	validated, err := pkgvalidator.ValidateEmail(normalizedEmail)
+	if err != nil || validated != normalizedEmail {
 		return ErrInvalidEmail
 	}
 	return nil

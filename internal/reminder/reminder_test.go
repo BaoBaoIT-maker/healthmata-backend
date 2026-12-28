@@ -22,7 +22,11 @@ type stubAuthorizer struct {
 	ownerID string
 }
 
-func (a *stubAuthorizer) AuthorizeProfile(_ context.Context, actorAccountID, profileID string) (*authz.ProfileAccess, error) {
+func (a *stubAuthorizer) AuthorizeProfile(ctx context.Context, actorAccountID, profileID string) (*authz.ProfileAccess, error) {
+	return a.AuthorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeOwnerOnly)
+}
+
+func (a *stubAuthorizer) AuthorizeProfileScope(_ context.Context, actorAccountID, profileID string, _ authz.Scope) (*authz.ProfileAccess, error) {
 	if actorAccountID == "" {
 		return nil, authz.ErrAuthRequired
 	}
@@ -36,6 +40,8 @@ func (a *stubAuthorizer) AuthorizeProfile(_ context.Context, actorAccountID, pro
 		ProfileID:      profileID,
 		OwnerAccountID: a.ownerID,
 		Timezone:       "Asia/Ho_Chi_Minh",
+		IsOwner:        true,
+		Scopes:         authz.AllScopes(),
 	}, nil
 }
 

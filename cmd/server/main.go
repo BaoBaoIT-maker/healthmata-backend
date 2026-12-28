@@ -16,6 +16,7 @@ import (
 	authmw "healthmata/internal/auth/middleware"
 	authrepo "healthmata/internal/auth/repository"
 	"healthmata/internal/config"
+	"healthmata/internal/family"
 	"healthmata/internal/health"
 	"healthmata/internal/medication"
 	"healthmata/internal/profile"
@@ -75,6 +76,7 @@ func main() {
 		authHandler := auth.InitModule(apiGroup, db, cfg, authMW)
 		profile.InitModule(apiGroup, db, authMW)
 		profileAuthz := authz.NewSQLProfileAuthorizer(db)
+		family.InitModule(apiGroup, db, authMW, profileAuthz)
 		medication.InitModule(apiGroup, db, authMW, profileAuthz)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
 		reportGeminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, config.GeminiReportTimeout)

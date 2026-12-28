@@ -23,12 +23,29 @@ type stubProfileAuthorizer struct {
 	calls  int
 }
 
-func (s *stubProfileAuthorizer) AuthorizeProfile(_ context.Context, _, _ string) (*authz.ProfileAccess, error) {
+func (s *stubProfileAuthorizer) AuthorizeProfile(ctx context.Context, actorID, profileID string) (*authz.ProfileAccess, error) {
+	return s.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeOwnerOnly)
+}
+
+func (s *stubProfileAuthorizer) AuthorizeProfileScope(_ context.Context, _, _ string, required authz.Scope) (*authz.ProfileAccess, error) {
 	s.calls++
 	if s.err != nil {
 		return nil, s.err
 	}
 	cp := *s.access
+	if cp.IsOwner {
+		cp.Scopes = authz.AllScopes()
+		return &cp, nil
+	}
+	// If legacy test didn't populate Scopes/IsOwner explicitly, treat owner match as owner.
+	if !cp.Scopes.HasAnyRead() && cp.GrantID == "" {
+		cp.IsOwner = true
+		cp.Scopes = authz.AllScopes()
+		return &cp, nil
+	}
+	if !cp.Scopes.Satisfies(required) {
+		return nil, authz.ErrProfileForbidden
+	}
 	return &cp, nil
 }
 
@@ -286,5 +303,73 @@ func TestCreateSchedule_ConcurrentIdempotencySameScheduleID(t *testing.T) {
 	}
 	if len(repo.schedules) != 1 {
 		t.Fatalf("expected exactly 1 persisted schedule, got %d", len(repo.schedules))
+	}
+}
+
+func TestFlow06_CaregiverScopedAccessAndTodayFiltering(t *testing.T) {
+	const (
+		ownerID     = "11111111-1111-4111-8111-111111111111"
+		caregiverID = "22222222-2222-4222-8222-222222222222"
+		profileID   = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		occID       = "occ_flow06_test"
+	)
+
+	repo := newMockDoseRepo()
+	repo.occurrences = append(repo.occurrences, model.DoseOccurrence{
+		ID:              occID,
+		ScheduleID:      "33333333-3333-4333-8333-333333333333",
+		ScheduleVersion: 1,
+		ProfileID:       profileID,
+		ScheduledAt:     time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC),
+		Timezone:        model.DefaultTimezone,
+		Status:          model.OccurrenceStatusPending,
+		Version:         1,
+	})
+	latest := "2026-12-28T07:00:00Z"
+	enricher := &stubTodayEnricher{
+		hs: &dto.TodayHealthSummary{TodayRecordsCount: 3, CheckedInToday: true, LatestMetricType: "HEART_RATE", LatestRecordedAt: &latest},
+		rs: &dto.TodayReminderSummary{Enabled: true, LeadTimeMinutes: 10},
+	}
+
+	// Caregiver with medicine=true ONLY (no health, no write, no edit)
+	auth := &stubProfileAuthorizer{
+		access: &authz.ProfileAccess{
+			ProfileID:      profileID,
+			OwnerAccountID: ownerID,
+			Timezone:       model.DefaultTimezone,
+			IsOwner:        false,
+			GrantID:        "44444444-4444-4444-8444-444444444444",
+			Scopes:         authz.GrantScopes{Medicine: true},
+		},
+	}
+	svc := service.NewMedicationServiceWithDeps(repo, repo, auth, enricher)
+
+	today, err := svc.GetToday(context.Background(), caregiverID, profileID, "2026-12-28")
+	if err != nil {
+		t.Fatalf("expected medicine view-only caregiver to read today, got %v", err)
+	}
+	if today.SharedSections == nil || !today.SharedSections.Medicine || today.SharedSections.Health {
+		t.Fatalf("unexpected shared_sections: %+v", today.SharedSections)
+	}
+	if today.HealthSummary != nil || today.ReminderSummary != nil {
+		t.Fatalf("unshared health_summary and owner reminder_summary must be stripped for caregiver")
+	}
+	if len(today.Items) != 1 || len(today.Items[0].AllowedActions) != 0 {
+		t.Fatalf("expected 1 read-only item with empty allowed_actions, got %+v", today.Items)
+	}
+
+	// Caregiver without write cannot CONFIRM_TAKEN
+	if _, err := svc.RecordDoseEvent(context.Background(), caregiverID, profileID, occID, "k-w", dto.RecordDoseEventRequest{
+		Type: model.DoseEventConfirmTaken, ExpectedVersion: 1,
+	}); !errors.Is(err, mederrors.ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied for CONFIRM_TAKEN without write scope, got %v", err)
+	}
+
+	// Owner-only mutation blocked for caregiver even with write=true
+	auth.access.Scopes = authz.GrantScopes{Schedule: true, Medicine: true, Health: true, Write: true, Edit: true}
+	if _, err := svc.CreateSchedule(context.Background(), caregiverID, profileID, "k-cs", dto.CreateScheduleRequest{
+		MedicationName: "X", Recurrence: dto.RecurrenceRule{Type: model.RecurrenceDaily, LocalTimes: []string{"08:00"}, StartDate: "2026-12-28"},
+	}); !errors.Is(err, mederrors.ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied for caregiver creating owner schedule, got %v", err)
 	}
 }

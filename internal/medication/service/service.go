@@ -313,8 +313,8 @@ func (s *medicationService) GetScheduleDetail(
 		return nil, mederrors.ErrValidationFailed
 	}
 
-	// 1. Verify caller has access to the target profile
-	if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID); err != nil {
+	// 1. Verify caller has schedule read access to the target profile
+	if _, _, _, _, err := s.authorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeViewSchedule); err != nil {
 		return nil, err
 	}
 
@@ -342,8 +342,8 @@ func (s *medicationService) ListSchedules(
 		return nil, mederrors.ErrValidationFailed
 	}
 
-	// 1. Verify access to target profile (access boundary check)
-	if _, _, _, err := s.authorizeProfile(ctx, actorAccountID, profileID); err != nil {
+	// 1. Verify schedule read access to target profile (access boundary check)
+	if _, _, _, _, err := s.authorizeProfileScope(ctx, actorAccountID, profileID, authz.ScopeViewSchedule); err != nil {
 		return nil, err
 	}
 

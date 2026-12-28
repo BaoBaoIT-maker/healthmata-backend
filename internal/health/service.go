@@ -252,7 +252,7 @@ func (s *serviceImpl) buildSessionResponse(bank *catalog.QuestionBank, detail *C
 }
 
 func (s *serviceImpl) CreateCheckinSession(ctx context.Context, actorID, profileID, idempotencyKey, loc string) (*CheckinSessionResponse, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeWriteHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -284,7 +284,7 @@ func (s *serviceImpl) CreateCheckinSession(ctx context.Context, actorID, profile
 }
 
 func (s *serviceImpl) GetCheckinSession(ctx context.Context, actorID, profileID, sessionID, loc string) (*CheckinSessionResponse, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeViewHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -408,7 +408,7 @@ func (s *serviceImpl) SubmitAnswersBatch(ctx context.Context, actorID, profileID
 }
 
 func (s *serviceImpl) submitAnswersInternal(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, expectedVersion int, loc, cmdType, payloadHash string, inputs []AnswerInput) (*CheckinSessionResponse, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeWriteHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -553,7 +553,7 @@ func parseOptionalTimestamp(raw *string, nowUTC time.Time) (time.Time, error) {
 }
 
 func (s *serviceImpl) SubmitCheckin(ctx context.Context, actorID, profileID, sessionID, idempotencyKey string, req SubmitCheckinRequest) (*SubmitCheckinResponse, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeWriteHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -611,7 +611,7 @@ func validateMeasurementValues(metricType, unit string, primary, secondary *floa
 }
 
 func (s *serviceImpl) CreateMeasurement(ctx context.Context, actorID, profileID, idempotencyKey string, req CreateMeasurementRequest) (*HealthRecordItem, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeWriteHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -678,7 +678,7 @@ func (s *serviceImpl) CreateMeasurement(ctx context.Context, actorID, profileID,
 }
 
 func (s *serviceImpl) ListHealthRecords(ctx context.Context, actorID, profileID string, recordType, metricType, fromStr, toStr, cursor string, limit int) (*HealthRecordListResponse, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeViewHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -765,7 +765,7 @@ func (s *serviceImpl) ListHealthRecords(ctx context.Context, actorID, profileID 
 }
 
 func (s *serviceImpl) GetHealthRecordDetail(ctx context.Context, actorID, profileID, recordID, loc string) (*HealthRecordItem, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeViewHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -831,7 +831,7 @@ func (s *serviceImpl) GetHealthRecordDetail(ctx context.Context, actorID, profil
 
 // AmendMeasurement validates input bounds and delegates atomic lock-merge-validate-update-revision to the repository.
 func (s *serviceImpl) AmendMeasurement(ctx context.Context, actorID, profileID, recordID, idempotencyKey string, req AmendMeasurementRequest) (*HealthRecordItem, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeEditHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}
@@ -1214,7 +1214,7 @@ func buildMeasurementSeries(loc *time.Location, fromDay, endExclusive time.Time,
 }
 
 func (s *serviceImpl) GetAnalysis(ctx context.Context, actorID, profileID string, periodDays int, endDateStr, locStr string) (*AnalysisResponse, error) {
-	access, err := s.author.AuthorizeProfile(ctx, actorID, profileID)
+	access, err := s.author.AuthorizeProfileScope(ctx, actorID, profileID, authz.ScopeViewHealth)
 	if err != nil {
 		return nil, mapAuthzError(err)
 	}

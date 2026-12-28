@@ -15,20 +15,23 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"healthmata/internal/profile"
+	"healthmata/pkg/authz"
 	"healthmata/pkg/response"
 )
 
 type mockProfileRepo struct {
 	mu          sync.RWMutex
 	profiles    []profile.Profile
+	sharedWith  map[string][]profile.Profile
 	onboarded   map[string]bool
 	seq         int
 }
 
 func newMockProfileRepo() *mockProfileRepo {
 	return &mockProfileRepo{
-		profiles:  make([]profile.Profile, 0),
-		onboarded: make(map[string]bool),
+		profiles:   make([]profile.Profile, 0),
+		sharedWith: make(map[string][]profile.Profile),
+		onboarded:  make(map[string]bool),
 	}
 }
 
@@ -39,9 +42,12 @@ func (m *mockProfileRepo) ListByOwner(_ context.Context, ownerAccountID string) 
 	items := make([]profile.Profile, 0)
 	for _, p := range m.profiles {
 		if p.OwnerAccountID == ownerAccountID {
-			items = append(items, p)
+			cp := p
+			cp.AccessRole = profile.AccessRoleOwner
+			items = append(items, cp)
 		}
 	}
+	items = append(items, m.sharedWith[ownerAccountID]...)
 	return items, nil
 }
 
@@ -175,5 +181,38 @@ func TestProfileModule_EndpointsAndOnboarding(t *testing.T) {
 	}
 	if len(listResp.Data.Items) != 1 || listResp.Data.Items[0].DisplayName != "Patient Mai" {
 		t.Errorf("expected strictly 1 profile for userA, got: %+v", listResp.Data.Items)
+	}
+
+	// 6. s05 shared profile: userB sees own OWNER profile plus userA's CAREGIVER profile with grant_id and scopes
+	scopes := authz.GrantScopes{Schedule: true, Medicine: true, Health: true, Write: true, Edit: false}
+	repo.sharedWith[userB] = []profile.Profile{
+		{
+			ID:             createResp.Data.ID,
+			OwnerAccountID: userA,
+			DisplayName:    "Patient Mai",
+			Timezone:       profile.DefaultTimezone,
+			AccessRole:     profile.AccessRoleCaregiver,
+			GrantID:        "99999999-9999-4999-8999-999999999999",
+			GrantVersion:   2,
+			Scopes:         &scopes,
+		},
+	}
+	reqListB := httptest.NewRequest(http.MethodGet, profile.RouteProfiles, nil)
+	reqListB.Header.Set("X-Test-User-ID", userB)
+	wListB := httptest.NewRecorder()
+	router.ServeHTTP(wListB, reqListB)
+	var listBResp struct {
+		Success bool                         `json:"success"`
+		Data    profile.ListProfilesResponse `json:"data"`
+	}
+	if err := json.Unmarshal(wListB.Body.Bytes(), &listBResp); err != nil {
+		t.Fatalf("invalid listB JSON: %v", err)
+	}
+	if len(listBResp.Data.Items) != 2 {
+		t.Fatalf("expected 2 profiles (OWNER + CAREGIVER) for userB, got %+v", listBResp.Data.Items)
+	}
+	shared := listBResp.Data.Items[1]
+	if shared.AccessRole != profile.AccessRoleCaregiver || shared.GrantID == "" || shared.Scopes == nil || !shared.Scopes.Write || shared.Scopes.Edit {
+		t.Fatalf("unexpected caregiver shared profile: %+v", shared)
 	}
 }

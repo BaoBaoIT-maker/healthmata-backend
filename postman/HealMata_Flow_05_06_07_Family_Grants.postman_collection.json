@@ -1,0 +1,139 @@
+{
+	"info": {
+		"_postman_id": "f050607a-4a9b-4f05-9e12-8b7e5f6a1d05",
+		"name": "HealMata - Flow 05, 06, 07 (Family Invitations, Caregiver Scopes & Revocation)",
+		"description": "End-to-end Postman suite for Phase 4.1: 2-step invitation (s06/s07/s08/s09), unidirectional 5-scope caregiver access (s05/s16/s12/s15), and instant reduce/revoke/leave (s17, QA-02A). Requires two verified accounts (owner + caregiver).",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{ "key": "baseUrl", "value": "https://healthmata-api.onrender.com", "type": "string" },
+		{ "key": "apiPrefix", "value": "/api/v1", "type": "string" },
+		{ "key": "ownerToken", "value": "", "type": "string" },
+		{ "key": "caregiverToken", "value": "", "type": "string" },
+		{ "key": "ownerProfileId", "value": "", "type": "string" },
+		{ "key": "caregiverEmail", "value": "caregiver@example.com", "type": "string" },
+		{ "key": "invitationId", "value": "", "type": "string" },
+		{ "key": "inviteCode", "value": "", "type": "string" },
+		{ "key": "grantId", "value": "", "type": "string" }
+	],
+	"item": [
+		{
+			"name": "01. Owner - Create 2-Step Invitation (s07 -> s07-share)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{ownerToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"recipient_name\": \"Minh\",\n  \"recipient_email\": \"{{caregiverEmail}}\",\n  \"scopes\": {\n    \"schedule\": true,\n    \"medicine\": true,\n    \"health\": true,\n    \"write\": true,\n    \"edit\": false\n  }\n}"
+				},
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{ownerProfileId}}/family/invitations", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{ownerProfileId}}", "family", "invitations"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('201 Created', () => pm.response.to.have.status(201)); var d = pm.response.json().data.invitation; pm.collectionVariables.set('invitationId', d.invitation_id); pm.collectionVariables.set('inviteCode', d.invite_code); pm.test('Status PENDING', () => pm.expect(d.status).to.eql('PENDING'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "02. Caregiver - Overview Lists Pending Invite (s06)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/family/overview", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["family", "overview"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has received_invitations', () => pm.expect(pm.response.json().data.received_invitations).to.be.an('array'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "03. Caregiver - Preview By Invite Code (s08)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/family/invitations/{{inviteCode}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["family", "invitations", "{{inviteCode}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Still PENDING (GET never consumes)', () => pm.expect(pm.response.json().data.status).to.eql('PENDING'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "04. Caregiver - Accept Invitation (s08 + HM-POP-05)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{ \"expected_version\": 1 }" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/family/invitations/{{invitationId}}/accept", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["family", "invitations", "{{invitationId}}", "accept"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Status ACCEPTED (not active yet)', () => pm.expect(pm.response.json().data.invitation.status).to.eql('ACCEPTED'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "05. Owner - Confirm & Activate Grant (s09)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{ownerToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{ \"expected_version\": 2 }" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/family/invitations/{{invitationId}}/activate", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["family", "invitations", "{{invitationId}}", "activate"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); var g = pm.response.json().data.grant; pm.collectionVariables.set('grantId', g.grant_id); pm.test('Grant ACTIVE', () => pm.expect(g.status).to.eql('ACTIVE'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "06. Caregiver - List Profiles Includes Shared Profile (s05)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "07. Caregiver - Scoped Today View (s16)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{ownerProfileId}}/today", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{ownerProfileId}}", "today"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has shared_sections', () => pm.expect(pm.response.json().data.shared_sections).to.be.an('object'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "08. Owner - Reduce Grant Scope (s17-reduce)",
+			"request": {
+				"method": "PATCH",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{ownerToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"expected_version\": 1,\n  \"scopes\": { \"schedule\": true, \"medicine\": true, \"health\": false, \"write\": false, \"edit\": false }\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/family/grants/{{grantId}}/reduce", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["family", "grants", "{{grantId}}", "reduce"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Version bumped to 2', () => pm.expect(pm.response.json().data.grant.version).to.eql(2));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "09. Owner - Revoke Grant (s17 + HM-POP-06)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{ownerToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{ \"expected_version\": 2 }" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/family/grants/{{grantId}}/revoke", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["family", "grants", "{{grantId}}", "revoke"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Status REVOKED', () => pm.expect(pm.response.json().data.grant.status).to.eql('REVOKED'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10. QA-02A - Caregiver Immediately Blocked After Revoke (403)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{ownerProfileId}}/today", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{ownerProfileId}}", "today"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('403 ACCESS_DENIED', () => { pm.response.to.have.status(403); pm.expect(pm.response.json().error.code).to.eql('ACCESS_DENIED'); });"], "type": "text/javascript" } }]
+		}
+	]
+}
