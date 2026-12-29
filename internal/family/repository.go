@@ -39,13 +39,18 @@ type Repository interface {
 	LeaveGrantTx(ctx context.Context, granteeID, grantID string, expectedVersion int, idempotencyKey, payloadHash string, nowUTC time.Time) (*GrantActionResponse, error)
 }
 
+// GrantEndedTxHook runs inside the same SQL transaction as RevokeGrantTx/LeaveGrantTx
+// so dependent modules (e.g. Flow 11 care tasks) react atomically without coupling family to their schema.
+type GrantEndedTxHook func(ctx context.Context, tx *sql.Tx, profileID, granteeAccountID, actorAccountID string, nowUTC time.Time) error
+
 type pgRepository struct {
-	db *sql.DB
+	db              *sql.DB
+	grantEndedHooks []GrantEndedTxHook
 }
 
 // NewRepository constructs a PostgreSQL-backed family Repository.
-func NewRepository(db *sql.DB) Repository {
-	return &pgRepository{db: db}
+func NewRepository(db *sql.DB, hooks ...GrantEndedTxHook) Repository {
+	return &pgRepository{db: db, grantEndedHooks: hooks}
 }
 
 func isInviteCodeCollision(err error) bool {
@@ -947,6 +952,14 @@ func (r *pgRepository) endGrantTx(ctx context.Context, actorID, grantID, targetS
 	}
 	if err := insertGrantRevisionTx(ctx, tx, g.ID, g.Version, action, actorID, &prev, g.Scopes, nowUTC); err != nil {
 		return nil, err
+	}
+	for _, hook := range r.grantEndedHooks {
+		if hook == nil {
+			continue
+		}
+		if err := hook(ctx, tx, g.ProfileID, g.GranteeAccountID, actorID, nowUTC); err != nil {
+			return nil, fmt.Errorf("grant ended hook: %w", err)
+		}
 	}
 
 	dir := DirectionOutgoing

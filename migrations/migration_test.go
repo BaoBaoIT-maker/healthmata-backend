@@ -56,6 +56,10 @@ var expectedFiles = []string{
 	"000014_hardening_constraints_and_indexes.down.sql",
 	"000015_create_family_and_access_grants.up.sql",
 	"000015_create_family_and_access_grants.down.sql",
+	"000016_create_care_tasks_and_handoffs.up.sql",
+	"000016_create_care_tasks_and_handoffs.down.sql",
+	"000017_create_privacy_exports_and_deletions.up.sql",
+	"000017_create_privacy_exports_and_deletions.down.sql",
 }
 
 var expectedTables = []string{
@@ -83,6 +87,12 @@ var expectedTables = []string{
 	"family_invitations",
 	"access_grants",
 	"access_grant_revisions",
+	"care_tasks",
+	"care_task_handoffs",
+	"care_task_events",
+	"care_task_reminder_preferences",
+	"privacy_export_jobs",
+	"privacy_deletion_requests",
 }
 
 var expectedIndexes = []string{
@@ -124,6 +134,15 @@ var expectedIndexes = []string{
 	"idx_access_grants_owner_active",
 	"uq_access_grant_revisions_version",
 	"idx_access_grant_revisions_grant",
+	"idx_care_tasks_profile_status_due",
+	"idx_care_tasks_current_assignee",
+	"idx_care_tasks_invited_assignee",
+	"uq_care_task_handoffs_pending",
+	"idx_care_task_events_task_created",
+	"idx_privacy_export_jobs_profile_created",
+	"idx_privacy_export_jobs_profile_open",
+	"uq_privacy_deletion_tracking_code",
+	"uq_privacy_deletion_active",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.

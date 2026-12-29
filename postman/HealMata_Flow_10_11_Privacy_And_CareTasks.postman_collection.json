@@ -1,0 +1,152 @@
+{
+	"info": {
+		"_postman_id": "f1011000-4a9b-4f10-9e11-8b7e5f6a1011",
+		"name": "HealMata - Flow 10 & 11 (Privacy Export/Deletion & Care Tasks/Handoffs)",
+		"description": "End-to-end Postman suite for Phase 4.2: Flow 11 care tasks, timeline (?locale=vi|en), accept/decline/reassign, 2-way handoffs, complete/cancel, board, reminder prefs (s40-s48) and Flow 10 raw JSON data export (create/list/detail/download) & deletion impact (s21-s22). Note: execute POST /privacy/deletion-requests only on a disposable test account.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{ "key": "baseUrl", "value": "https://healthmata-api.onrender.com", "type": "string" },
+		{ "key": "apiPrefix", "value": "/api/v1", "type": "string" },
+		{ "key": "ownerToken", "value": "", "type": "string" },
+		{ "key": "caregiverToken", "value": "", "type": "string" },
+		{ "key": "caregiverAccountId", "value": "", "type": "string" },
+		{ "key": "ownerProfileId", "value": "", "type": "string" },
+		{ "key": "taskId", "value": "", "type": "string" },
+		{ "key": "exportId", "value": "", "type": "string" }
+	],
+	"item": [
+		{
+			"name": "11.01 Owner - Create Care Task (s41)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{ownerToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"title\": \"Gọi hỏi thăm mẹ\",\n  \"note\": \"Hỏi thăm lịch nghỉ ngơi hôm nay\",\n  \"due_at\": \"2027-01-05T09:00:00Z\",\n  \"invited_assignee_account_id\": \"{{caregiverAccountId}}\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{ownerProfileId}}/care-tasks", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{ownerProfileId}}", "care-tasks"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('201 Created', () => pm.response.to.have.status(201)); var t = pm.response.json().data.task; pm.collectionVariables.set('taskId', t.task_id); pm.test('Status PENDING_ACCEPTANCE', () => pm.expect(t.status).to.eql('PENDING_ACCEPTANCE'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11.02 Caregiver - List My Tasks (s40)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/care-tasks?profile_id={{ownerProfileId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["care-tasks"], "query": [{ "key": "profile_id", "value": "{{ownerProfileId}}" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has items', () => pm.expect(pm.response.json().data.items).to.be.an('array'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11.03 Caregiver - Task Detail & Localized Timeline VI (s42/s47)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/care-tasks/{{taskId}}?locale=vi", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["care-tasks", "{{taskId}}"], "query": [{ "key": "locale", "value": "vi" }] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has events', () => pm.expect(pm.response.json().data.events).to.be.an('array'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11.04 Caregiver - Accept Task (s43)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{ \"expected_version\": 1 }" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/care-tasks/{{taskId}}/accept", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["care-tasks", "{{taskId}}", "accept"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Status ASSIGNED', () => pm.expect(pm.response.json().data.task.status).to.eql('ASSIGNED'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11.05 Caregiver - Update Coordination Reminder Prefs (s48)",
+			"request": {
+				"method": "PUT",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" },
+					{ "key": "Content-Type", "value": "application/json" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"invite_enabled\": true,\n  \"due_enabled\": true,\n  \"handoff_enabled\": true,\n  \"quiet_hours_start\": \"22:00\",\n  \"quiet_hours_end\": \"06:30\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/care-tasks/reminder-preferences", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["care-tasks", "reminder-preferences"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11.06 Caregiver - Complete Task (s42 + POP16)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{ \"expected_version\": 2 }" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/care-tasks/{{taskId}}/complete", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["care-tasks", "{{taskId}}", "complete"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Status COMPLETED', () => pm.expect(pm.response.json().data.task.status).to.eql('COMPLETED'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "11.07 Caregiver - Family Coordination Board (s44)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{caregiverToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/profiles/{{ownerProfileId}}/care-tasks/board", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["profiles", "{{ownerProfileId}}", "care-tasks", "board"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has counts', () => pm.expect(pm.response.json().data.counts).to.be.an('object'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10.01 Owner - Request Raw JSON Export VI (s22 + POP14)",
+			"request": {
+				"method": "POST",
+				"header": [
+					{ "key": "Authorization", "value": "Bearer {{ownerToken}}" },
+					{ "key": "Content-Type", "value": "application/json" },
+					{ "key": "Idempotency-Key", "value": "{{$guid}}" }
+				],
+				"body": { "mode": "raw", "raw": "{\n  \"profile_id\": \"{{ownerProfileId}}\",\n  \"scope\": \"ALL\",\n  \"format\": \"JSON\",\n  \"locale\": \"vi\",\n  \"from_date\": \"2026-12-01\",\n  \"to_date\": \"2026-12-28\"\n}" },
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/privacy/exports", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["privacy", "exports"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('202 Accepted', () => pm.response.to.have.status(202)); pm.collectionVariables.set('exportId', pm.response.json().data.export_id);"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10.02 Owner - List Export Jobs (s22-status)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/privacy/exports", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["privacy", "exports"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has items', () => pm.expect(pm.response.json().data.items).to.be.an('array'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10.03 Owner - Get Export Job Detail (s22-status)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/privacy/exports/{{exportId}}", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["privacy", "exports", "{{exportId}}"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Matches exportId', () => pm.expect(pm.response.json().data.export_id).to.eql(pm.collectionVariables.get('exportId')));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10.04 Owner - Download Export JSON (s22-status)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/privacy/exports/{{exportId}}/download", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["privacy", "exports", "{{exportId}}", "download"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has manifest', () => pm.expect(pm.response.json().manifest).to.be.an('object'));"], "type": "text/javascript" } }]
+		},
+		{
+			"name": "10.05 Owner - Preview Account Deletion Impact (s21)",
+			"request": {
+				"method": "GET",
+				"header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }],
+				"url": { "raw": "{{baseUrl}}{{apiPrefix}}/privacy/deletion-impact", "host": ["{{baseUrl}}{{apiPrefix}}"], "path": ["privacy", "deletion-impact"] }
+			},
+			"event": [{ "listen": "test", "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200)); pm.test('Has owned_profiles_count', () => pm.expect(pm.response.json().data.owned_profiles_count).to.be.a('number'));"], "type": "text/javascript" } }]
+		}
+	]
+}

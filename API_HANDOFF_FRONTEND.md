@@ -45,6 +45,7 @@ Trong thư mục [`/postman`](./postman) của mã nguồn backend đã có sẵ
 | `HealMata_Flow_04_08_Health_And_Reminders.postman_collection.json` | **Flow 04 (`s14`, `s15`, `s29`, `s30`, `s31`) & Flow 08 (Reminders & Devices):** Check-in VI/EN giữ tiến độ, câu hỏi điều kiện `severity`, số đo nhập tay + revision, phân tích `analysis` 30 ngày, đồng bộ tùy chọn nhắc & đăng ký thiết bị |
 | `HealMata_Flow_12_AI_Reports.postman_collection.json` | **Flow 12 (`s32`, `s33`, `s34`, `s33-share`):** Tạo job báo cáo AI (`202 Accepted`), kiểm tra `end_date`/`scope`, danh sách job, chi tiết báo cáo VI/EN & tải file HTML A4 để xuất PDF |
 | `HealMata_Flow_05_06_07_Family_Grants.postman_collection.json` | **Flow 05, 06, 07 (`s05`–`s09`, `s16`, `s17`, `QA-02A`):** Mời 2 bước (`PENDING` → `ACCEPTED` → `ACTIVATED`), xem hồ sơ được chia sẻ, `GET /today` lọc theo `shared_sections`, thu hẹp quyền `reduce`, thu hồi `revoke` & chặn ngay `403 ACCESS_DENIED` |
+| `HealMata_Flow_10_11_Privacy_And_CareTasks.postman_collection.json` | **Flow 11 (`s40`–`s48`) & Flow 10 (`s21`–`s22`):** Tạo/nhận/hoàn tất việc chăm sóc, bảng gia đình `board`, nhắc phối hợp `s48`, xuất dữ liệu gốc `JSON` (`vi`/`en`) & xem tác động xóa tài khoản |
 
 > [!TIP] **Cấu hình Collection Variables trong Postman (`HealMata_Auth_Contract`):**  
 > - **`baseUrl`**: `https://healthmata-api.onrender.com` *(hoặc `http://localhost:8080` khi chạy local — **KHÔNG** thêm `/api/v1` vào biến này)*.  
@@ -2389,3 +2390,210 @@ Tất cả endpoint dưới đây đều nằm dưới prefix `/api/v1` và yêu
 | `RESOURCE_STATE_CONFLICT` | 409 | Thao tác sai trạng thái (vd: kích hoạt lời mời chưa `ACCEPTED`, hủy lời mời đã `ACTIVATED`) | Làm mới màn hình hiện tại |
 | `OPERATION_KEY_REUSED` | 409 | Trùng `Idempotency-Key` với payload khác ban đầu | Tạo UUID mới |
 | `INVITATION_EXPIRED` | 410 | Lời mời đã quá hạn `7 ngày` | Báo hết hạn và đề nghị chủ hồ sơ gửi lại lời mời mới |
+
+---
+
+# PHẦN 7: FLOW 11 — VIỆC CHĂM SÓC & BÀN GIAO (`internal/caretask`)
+*(Đối chiếu Prototype Flow 11: `s40`, `s41`, `s42`, `s42-assign`, `s43`, `s44`, `s45`, `s46`, `s47`, `s48`, `POP16`, `POP17`)*
+
+> [!IMPORTANT] **Quy tắc cốt lõi của Flow 11:**
+> 1. **1 việc = 1 người nhận hiện hành (`current_assignee_account_id`).**
+> 2. **Hoàn tất việc (`COMPLETED`) không tự tạo bản ghi thuốc hay số đo sức khỏe.**
+> 3. **Quá hạn (`is_overdue`)** là nhãn tính động từ `due_at < NOW()` — không tự đổi `status`.
+> 4. **Đa ngôn ngữ (`s47`):** Timeline `events[].summary` dịch động theo `?locale=vi|en` (hoặc `Accept-Language`).
+> 5. **Không dùng background worker backend:** Mọi lệnh trả `200`/`201` ngay lập tức; nhắc việc `s48` là Local Notification trên máy.
+
+## 1. Tạo việc chăm sóc (`s41`)
+- **Method:** `POST` `/api/v1/profiles/{profileId}/care-tasks` *(Owner only)*
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <UUID>`, `Content-Type: application/json`
+- **Request Body:**
+  ```json
+  {
+    "title": "Gọi hỏi thăm mẹ",
+    "note": "Hỏi thăm lịch nghỉ ngơi hôm nay",
+    "due_at": "2027-01-05T09:00:00Z",
+    "invited_assignee_account_id": "22222222-2222-4222-8222-222222222222"
+  }
+  ```
+- **Response `201 Created` (`CARE_TASK_CREATED`):**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "operation_id": "op_01J...",
+      "task": {
+        "task_id": "tsk_01J...",
+        "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "profile_name": "Ngọc Mai",
+        "creator_account_id": "11111111-1111-4111-8111-111111111111",
+        "invited_assignee_account_id": "22222222-2222-4222-8222-222222222222",
+        "title": "Gọi hỏi thăm mẹ",
+        "note": "Hỏi thăm lịch nghỉ ngơi hôm nay",
+        "due_at": "2027-01-05T09:00:00Z",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "status": "PENDING_ACCEPTANCE",
+        "is_overdue": false,
+        "version": 1
+      }
+    },
+    "message": "CARE_TASK_CREATED"
+  }
+  ```
+
+## 2. Danh sách Việc, Bảng Gia đình & Chi tiết Timeline (`s40`, `s44`, `s42`, `s47`)
+- **`GET /api/v1/care-tasks?profile_id=<uuid>&status=<status>&limit=50`** → `200 OK` (`CARE_TASKS_FOUND`): `{ "items": [ TaskItem... ] }`
+- **`GET /api/v1/profiles/{profileId}/care-tasks/board`** *(Owner hoặc Caregiver có grant `ACTIVE`)* → `200 OK` (`CARE_TASK_BOARD_FOUND`):
+  ```json
+  {
+    "success": true,
+    "data": {
+      "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "counts": { "pending_acceptance": 1, "assigned": 2, "needs_reassignment": 0, "completed": 3, "canceled": 0, "overdue": 0 },
+      "items": [ ... ]
+    },
+    "message": "CARE_TASK_BOARD_FOUND"
+  }
+  ```
+- **`GET /api/v1/care-tasks/{taskId}?locale=vi`** → `200 OK` (`CARE_TASK_FOUND`):
+  ```json
+  {
+    "success": true,
+    "data": {
+      "task": { ... },
+      "pending_handoff": null,
+      "events": [
+        {
+          "event_id": "ev_01J...",
+          "task_id": "tsk_01J...",
+          "event_type": "TASK_CREATED",
+          "actor_account_id": "11111111-1111-4111-8111-111111111111",
+          "target_account_id": "22222222-2222-4222-8222-222222222222",
+          "task_version": 1,
+          "summary": "Đã tạo việc và gửi lời mời.",
+          "created_at": "2026-12-29T09:00:00Z"
+        }
+      ]
+    },
+    "message": "CARE_TASK_FOUND"
+  }
+  ```
+
+## 3. Vòng đời Việc (`s41`, `s42`, `s42-assign`, `s43`, `POP16`)
+Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
+- **Sửa việc (`PATCH /api/v1/care-tasks/{taskId}` — Owner):** `{ "expected_version": 2, "title": "...", "note": "...", "due_at": "..." }` → Đổi `title` hoặc `due_at` khi đang `ASSIGNED` sẽ **reset về `PENDING_ACCEPTANCE`** và vô hiệu bàn giao chờ (`200 OK` `CARE_TASK_UPDATED`).
+- **Nhận việc (`POST /api/v1/care-tasks/{taskId}/accept` — Invitee):** `{ "expected_version": 1 }` → `200 OK` (`CARE_TASK_ACCEPTED`, `status: "ASSIGNED"`).
+- **Từ chối (`POST /api/v1/care-tasks/{taskId}/decline` — Invitee):** `{ "expected_version": 1 }` → `200 OK` (`CARE_TASK_DECLINED`, `status: "NEEDS_REASSIGNMENT"`).
+- **Phân công lại (`POST /api/v1/care-tasks/{taskId}/reassign` — Owner):** `{ "expected_version": 2, "invited_assignee_account_id": "<uuid>" }` → `200 OK` (`CARE_TASK_REASSIGNED`, `status: "PENDING_ACCEPTANCE"`).
+- **Hoàn tất (`POST /api/v1/care-tasks/{taskId}/complete` — Current Assignee):** `{ "expected_version": 2 }` → `200 OK` (`CARE_TASK_COMPLETED`, `status: "COMPLETED"`, có `resolved_at`).
+- **Hủy (`POST /api/v1/care-tasks/{taskId}/cancel` — Owner):** `{ "expected_version": 2 }` → `200 OK` (`CARE_TASK_CANCELED`, `status: "CANCELED"`, có `resolved_at`).
+
+## 4. Bàn giao 2 chiều (`s45`, `s46`, `POP17`)
+- **Gửi bàn giao (`POST /api/v1/care-tasks/{taskId}/handoffs` — Current Assignee A):**
+  - Body: `{ "expected_version": 2, "to_account_id": "<uuid_B>", "note": "Bận họp" }`
+  - Response `201 Created` (`CARE_TASK_HANDOFF_CREATED`): Trả `task` (**A vẫn là `current_assignee`**) + `handoff` (`status: "PENDING"`).
+- **B Chấp nhận (`POST /api/v1/care-tasks/{taskId}/handoffs/{handoffId}/accept`):** `{ "expected_version": 2 }` → `200 OK` (`CARE_TASK_HANDOFF_ACCEPTED`, chuyển nguyên tử `current_assignee = B`, `task.version = 3`).
+- **B Từ chối (`.../decline`) / A Hủy (`.../cancel`):** `{ "expected_version": 2 }` → `200 OK`, **A vẫn giữ trách nhiệm**.
+
+## 5. Nhắc phối hợp (`s48`)
+- **`GET /api/v1/care-tasks/reminder-preferences`** → `200 OK`
+- **`PUT /api/v1/care-tasks/reminder-preferences`**:
+  ```json
+  { "invite_enabled": true, "due_enabled": true, "handoff_enabled": true, "quiet_hours_start": "22:00", "quiet_hours_end": "06:30" }
+  ```
+
+## 6. Mã lỗi Flow 11
+`AUTH_REQUIRED (401)`, `ACCESS_DENIED (403)`, `RESOURCE_NOT_FOUND (404)`, `VERSION_CONFLICT (409)`, `RESOURCE_STATE_CONFLICT (409)`, `HANDOFF_ALREADY_PENDING (409)`, `OPERATION_KEY_REUSED (409)`, `ASSIGNEE_NOT_ELIGIBLE (422)`, `VALIDATION_FAILED (422)`.
+
+---
+
+# PHẦN 8: FLOW 10 — XUẤT DỮ LIỆU GỐC & XÓA TÀI KHOẢN (`internal/privacy`)
+*(Đối chiếu Prototype Flow 10: `s19-data`, `s21`, `s21-status`, `s22`, `s22-status`, `POP13`, `POP14`)*
+
+> [!IMPORTANT] **Quy tắc cốt lõi của Flow 10:**
+> 1. **Chỉ Chủ tài khoản (`OWNER`)** được xuất dữ liệu gốc hoặc xóa tài khoản của chính mình (Caregiver bị chặn `403 ACCESS_DENIED`).
+> 2. **Chỉ hỗ trợ định dạng `JSON`** (CSV chưa duyệt). Dữ liệu người khác nhập hộ chỉ ghi `authored_by_role` (`OWNER` / `CAREGIVER`), **không lộ email/token người thứ 3**.
+> 3. **Xóa tài khoản trả `tracking_code` + `tracking_token` đúng 1 lần duy nhất** để theo dõi `s21-status` sau khi phiên bị khóa ngay lập tức (`0ms`).
+
+## 1. Xuất dữ liệu gốc (`s22`, `POP14`, `s22-status`)
+- **Tạo job (`POST /api/v1/privacy/exports` — `202 Accepted`):**
+  ```json
+  {
+    "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+    "scope": "ALL",
+    "format": "JSON",
+    "locale": "vi",
+    "from_date": "2026-12-01",
+    "to_date": "2026-12-28"
+  }
+  ```
+  - `scope`: `"ALL"` | `"MEDICATION"` | `"HEALTH"`.
+  - Response `202 Accepted` (`PRIVACY_EXPORT_ACCEPTED`):
+    ```json
+    {
+      "success": true,
+      "data": {
+        "operation_id": "op_01J...",
+        "export_id": "exp_01J...",
+        "profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "scope": "ALL",
+        "format": "JSON",
+        "locale": "vi",
+        "from_date": "2026-12-01",
+        "to_date": "2026-12-28",
+        "status": "QUEUED",
+        "medication_count": 0,
+        "dose_event_count": 0,
+        "health_record_count": 0
+      },
+      "message": "PRIVACY_EXPORT_ACCEPTED"
+    }
+    ```
+- **Danh sách job (`GET /api/v1/privacy/exports`)** → `200 OK` (`{ "items": [ ExportItem... ] }` — không trả nội dung file khi polling).
+- **Chi tiết job (`GET /api/v1/privacy/exports/{exportId}`)** → `200 OK` (`PRIVACY_EXPORT_FOUND`).
+- **Tải file (`GET /api/v1/privacy/exports/{exportId}/download`):**
+  - Chưa xong → `409 EXPORT_NOT_READY`; quá hạn `72h` hoặc đã bị thu hồi → `410 EXPORT_EXPIRED`.
+  - Thành công → `200 OK` (`application/json; charset=utf-8`, header `X-Content-SHA256`), body gồm: `manifest` (có `notes` song ngữ `vi`/`en`), `medications[]`, `dose_events[]`, `health_records[]`, `checkin_answers[]`, `health_revisions[]`.
+
+## 2. Yêu cầu Xóa tài khoản (`s21`, `POP13`, `s21-status`)
+- **Xem tác động (`GET /api/v1/privacy/deletion-impact`):** → `200 OK` (`DELETION_IMPACT_FOUND`):
+  ```json
+  {
+    "success": true,
+    "data": {
+      "owned_profiles_count": 1,
+      "active_grants_count": 1,
+      "open_invites_count": 0,
+      "active_exports_count": 0,
+      "assigned_tasks_count": 1,
+      "requires_password": true,
+      "confirm_phrase_needed": false,
+      "unsynced_warning": true
+    },
+    "message": "DELETION_IMPACT_FOUND"
+  }
+  ```
+- **Gửi yêu cầu xóa (`POST /api/v1/privacy/deletion-requests` — `202 Accepted`):**
+  - Body (tài khoản mật khẩu): `{ "password": "StrongPassword1!" }`
+  - Body (tài khoản Google-only): `{ "confirm_phrase": "DELETE" }`
+  - Response `202 Accepted` (`DELETION_REQUEST_ACCEPTED`):
+    ```json
+    {
+      "success": true,
+      "data": {
+        "operation_id": "op_01J...",
+        "request_id": "del_01J...",
+        "tracking_code": "DEL-AB12CD34",
+        "tracking_token": "<plaintext-tra-1-lan-duy-nhat>",
+        "status": "RECEIVED",
+        "stores": { "account": "PROCESSED", "health": "PENDING", "files": "PROCESSED" },
+        "requested_at": "2026-12-29T09:00:00Z"
+      },
+      "message": "DELETION_REQUEST_ACCEPTED"
+    }
+    ```
+- **Theo dõi tiến độ sau khi phiên bị khóa (`POST /api/v1/privacy/deletion-requests/status` — Public, Rate-limited):**
+  - Body: `{ "tracking_code": "DEL-AB12CD34", "tracking_token": "<plaintext>" }`
+  - Response `200 OK` (`DELETION_STATUS_FOUND`): `{ "tracking_code", "status", "stores": { "account", "health", "files" }, "requested_at", "updated_at", "completed_at" }` *(0% PII)*. Sai mã/token đều trả `404 RESOURCE_NOT_FOUND`.
+
+## 3. Mã lỗi Flow 10
+`AUTH_REQUIRED (401)`, `REAUTH_FAILED (401)`, `ACCESS_DENIED (403)`, `RESOURCE_NOT_FOUND (404)`, `CONCURRENT_EXPORT_LIMIT (409)`, `EXPORT_NOT_READY (409)`, `DELETION_ALREADY_REQUESTED (409)`, `OPERATION_KEY_REUSED (409)`, `EXPORT_EXPIRED (410)`, `VALIDATION_FAILED (422)`.

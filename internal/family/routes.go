@@ -48,8 +48,8 @@ func RegisterRoutesWithLimiters(router gin.IRouter, h *Handler, authMW, readLimi
 }
 
 // InitModule wires the family repository, service, HTTP handler, and rate-limited routes.
-func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc, author authz.ProfileAuthorizer) Service {
-	repo := NewRepository(db)
+func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc, author authz.ProfileAuthorizer, hooks ...GrantEndedTxHook) Service {
+	repo := NewRepository(db, hooks...)
 	svc := NewService(repo, author)
 	h := NewHandler(svc)
 

@@ -15,10 +15,12 @@ import (
 	"healthmata/internal/auth"
 	authmw "healthmata/internal/auth/middleware"
 	authrepo "healthmata/internal/auth/repository"
+	"healthmata/internal/caretask"
 	"healthmata/internal/config"
 	"healthmata/internal/family"
 	"healthmata/internal/health"
 	"healthmata/internal/medication"
+	"healthmata/internal/privacy"
 	"healthmata/internal/profile"
 	"healthmata/internal/reminder"
 	"healthmata/internal/report"
@@ -35,6 +37,7 @@ func main() {
 
 	var db *sql.DB
 	var authMW gin.HandlerFunc
+	var statusCache *authmw.UserStatusCache
 	if cfg.DatabaseURL != "" {
 		var err error
 		db, err = sql.Open("pgx", cfg.DatabaseURL)
@@ -49,7 +52,8 @@ func main() {
 		log.Println("Database connection pool initialized")
 
 		authRepository := authrepo.NewAuthRepository(db)
-		authMW = authmw.RequireAuth(cfg.JWTSecret, authRepository)
+		statusCache = authmw.NewUserStatusCache(config.AuthStatusCacheTTL, config.AuthStatusCacheMaxEntries)
+		authMW = authmw.RequireAuthWithCache(cfg.JWTSecret, authRepository, statusCache)
 	}
 
 	router := gin.Default()
@@ -71,12 +75,19 @@ func main() {
 
 	// Mount all API routes under the single configured prefix (e.g. /api/v1)
 	var reportWorker *report.BoundedWorker
+	var privacyWorker *privacy.BoundedWorker
 	if cfg.APIPrefix != "" {
 		apiGroup := router.Group(cfg.APIPrefix)
 		authHandler := auth.InitModule(apiGroup, db, cfg, authMW)
 		profile.InitModule(apiGroup, db, authMW)
 		profileAuthz := authz.NewSQLProfileAuthorizer(db)
-		family.InitModule(apiGroup, db, authMW, profileAuthz)
+		family.InitModule(apiGroup, db, authMW, profileAuthz, caretask.OnGrantEndedTx)
+		caretask.InitModule(apiGroup, db, authMW, profileAuthz)
+		var invalidateStatus privacy.StatusInvalidator
+		if statusCache != nil {
+			invalidateStatus = statusCache.Invalidate
+		}
+		privacyWorker = privacy.InitModule(apiGroup, db, authMW, profileAuthz, invalidateStatus, caretask.OnAccountLockedTx)
 		medication.InitModule(apiGroup, db, authMW, profileAuthz)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
 		reportGeminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, config.GeminiReportTimeout)
@@ -120,5 +131,8 @@ func main() {
 	}
 	if err := reportWorker.Shutdown(shutdownCtx); err != nil {
 		log.Printf("report worker shutdown error: %v", err)
+	}
+	if err := privacyWorker.Shutdown(shutdownCtx); err != nil {
+		log.Printf("privacy worker shutdown error: %v", err)
 	}
 }

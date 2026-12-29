@@ -36,6 +36,21 @@ var knownValidationFields = []string{
 	"recipient_name",
 	"invite_code",
 	"scopes",
+	"title",
+	"due_at",
+	"invited_assignee_account_id",
+	"to_account_id",
+	"quiet_hours_start",
+	"quiet_hours_end",
+	"from_date",
+	"to_date",
+	"format",
+	"scope",
+	"profile_id",
+	"password",
+	"confirm_phrase",
+	"tracking_code",
+	"tracking_token",
 }
 
 // ExtractValidationFields scans a validation error message for canonical API field names

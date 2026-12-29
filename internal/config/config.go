@@ -122,6 +122,40 @@ const (
 	RateLimitFamilyWriteRequests = 20
 	RateLimitFamilyWriteWindow   = 1 * time.Minute
 
+	RateLimitCareTaskReadRequests = 60
+	RateLimitCareTaskReadWindow   = 1 * time.Minute
+
+	RateLimitCareTaskWriteRequests = 20
+	RateLimitCareTaskWriteWindow   = 1 * time.Minute
+
+	RateLimitPrivacyReadRequests = 60
+	RateLimitPrivacyReadWindow   = 1 * time.Minute
+
+	RateLimitPrivacyWriteRequests = 10
+	RateLimitPrivacyWriteWindow   = 1 * time.Minute
+
+	RateLimitPrivacyStatusLookupRequests = 10
+	RateLimitPrivacyStatusLookupWindow   = 1 * time.Minute
+
+	// Flow 11 care task bounds
+	CareTaskMaxTitleRunes = 160
+	CareTaskMaxNoteRunes  = 1000
+	CareTaskDefaultLimit  = 50
+	CareTaskMaxLimit      = 100
+
+	// Flow 10 privacy export & deletion bounds
+	PrivacyExportTTL                  = 72 * time.Hour
+	PrivacyMaxConcurrentExports       = 2
+	PrivacyExportMaxRangeDays         = 365
+	PrivacyExportListLimit            = 50
+	PrivacyWorkerConcurrency          = 2
+	PrivacyWorkerQueueSize            = 16
+	PrivacyWorkerJobTimeout           = 2 * time.Minute
+	PrivacyDeletionTrackingCodePrefix = "DEL-"
+	PrivacyDeletionTrackingCodeLength = 8
+	PrivacyDeletionTrackingTokenBytes = 32
+	PrivacyDeletionConfirmPhrase      = "DELETE"
+
 	// Flow 03 dose event & history bounds (zero hard-coded magic numbers in medication service)
 	DoseMaxFutureClockSkew     = 5 * time.Minute
 	DoseEarlyConfirmWindow     = 2 * time.Hour
@@ -252,6 +286,11 @@ type SecurityPolicy struct {
 	ReportWrite         RateLimitRule
 	FamilyRead          RateLimitRule
 	FamilyWrite         RateLimitRule
+	CareTaskRead        RateLimitRule
+	CareTaskWrite       RateLimitRule
+	PrivacyRead         RateLimitRule
+	PrivacyWrite        RateLimitRule
+	PrivacyStatusLookup RateLimitRule
 }
 
 // DefaultSecurityPolicy returns the canonical code-defined security configuration for HealMata.
@@ -285,6 +324,11 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		ReportWrite:         RateLimitRule{MaxRequests: RateLimitReportWriteRequests, Window: RateLimitReportWriteWindow},
 		FamilyRead:          RateLimitRule{MaxRequests: RateLimitFamilyReadRequests, Window: RateLimitFamilyReadWindow},
 		FamilyWrite:         RateLimitRule{MaxRequests: RateLimitFamilyWriteRequests, Window: RateLimitFamilyWriteWindow},
+		CareTaskRead:        RateLimitRule{MaxRequests: RateLimitCareTaskReadRequests, Window: RateLimitCareTaskReadWindow},
+		CareTaskWrite:       RateLimitRule{MaxRequests: RateLimitCareTaskWriteRequests, Window: RateLimitCareTaskWriteWindow},
+		PrivacyRead:         RateLimitRule{MaxRequests: RateLimitPrivacyReadRequests, Window: RateLimitPrivacyReadWindow},
+		PrivacyWrite:        RateLimitRule{MaxRequests: RateLimitPrivacyWriteRequests, Window: RateLimitPrivacyWriteWindow},
+		PrivacyStatusLookup: RateLimitRule{MaxRequests: RateLimitPrivacyStatusLookupRequests, Window: RateLimitPrivacyStatusLookupWindow},
 	}
 }
 
