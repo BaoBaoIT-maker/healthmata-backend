@@ -129,11 +129,14 @@ func (m *memPrivacyRepo) GetExportArtifact(_ context.Context, exportID string) (
 	return &cp, m.artifacts[exportID], nil
 }
 
-func (m *memPrivacyRepo) ClaimExportJob(_ context.Context, exportID string, nowUTC time.Time) (*ExportJob, bool, error) {
+func (m *memPrivacyRepo) ClaimExportJob(_ context.Context, exportID string, staleBefore, nowUTC time.Time) (*ExportJob, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.exports[exportID]
-	if !ok || e.Status != ExportStatusQueued {
+	if !ok {
+		return nil, false, nil
+	}
+	if e.Status != ExportStatusQueued && !(e.Status == ExportStatusProcessing && e.UpdatedAt.Before(staleBefore)) {
 		return nil, false, nil
 	}
 	e.Status = ExportStatusProcessing
@@ -141,6 +144,36 @@ func (m *memPrivacyRepo) ClaimExportJob(_ context.Context, exportID string, nowU
 	cp := *e
 	cp.AccountID = m.profiles[e.ProfileID]
 	return &cp, true, nil
+}
+
+func (m *memPrivacyRepo) ListStaleOrQueuedExports(_ context.Context, staleBefore time.Time, limit int) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0)
+	for _, e := range m.exports {
+		if e.Status == ExportStatusQueued || (e.Status == ExportStatusProcessing && e.UpdatedAt.Before(staleBefore)) {
+			out = append(out, e.ID)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memPrivacyRepo) ListStaleOrPendingDeletions(_ context.Context, staleBefore time.Time, limit int) ([]DeletionRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]DeletionRequest, 0)
+	for _, d := range m.deletions {
+		if d.AccountID != nil && (d.Status == DeletionStatusReceived || (d.Status == DeletionStatusProcessing && d.UpdatedAt.Before(staleBefore))) {
+			out = append(out, *d)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func (m *memPrivacyRepo) BuildExportBundle(_ context.Context, job ExportJob) (*ExportBundle, error) {
@@ -484,5 +517,42 @@ func TestPrivacy_DeletionImpactReauthInvalidationTrackingAndPurge(t *testing.T) 
 	st2, err := svc.LookupDeletionStatus(ctx, DeletionStatusLookupRequest{TrackingCode: receipt.TrackingCode, TrackingToken: receipt.TrackingToken})
 	if err != nil || st2.Status != DeletionStatusCompleted || st2.Stores.Health != StoreStatusProcessed {
 		t.Fatalf("unexpected post-purge status: %+v err=%v", st2, err)
+	}
+}
+
+func TestPrivacy_RecoverStaleJobs(t *testing.T) {
+	_, repo, worker, _, ownerID, googleID, profileID := setupPrivacyTest()
+	staleAt := time.Now().UTC().Add(-config.PrivacyStaleJobTimeout - time.Minute)
+	today := time.Now().UTC().Format("2006-01-02")
+
+	expID := id.NewUUID()
+	repo.exports[expID] = &ExportJob{
+		ID: expID, AccountID: ownerID, ProfileID: profileID,
+		Scope: ExportScopeAll, Format: ExportFormatJSON, Locale: "vi",
+		FromDate: today, ToDate: today, Timezone: "Asia/Ho_Chi_Minh",
+		CutoffAt: time.Now().UTC(), Status: ExportStatusProcessing, UpdatedAt: staleAt,
+	}
+
+	delID := id.NewUUID()
+	repo.deletions[delID] = &DeletionRequest{
+		ID: delID, AccountID: &googleID, TrackingCode: "DEL-REC12345",
+		Status: DeletionStatusProcessing, UpdatedAt: staleAt,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	worker.RecoverStaleJobs(ctx)
+	if err := worker.Shutdown(ctx); err != nil {
+		t.Fatalf("worker shutdown failed: %v", err)
+	}
+
+	if got := repo.exports[expID].Status; got != ExportStatusReady {
+		t.Fatalf("expected stale export recovered to READY, got %s", got)
+	}
+	if got := repo.deletions[delID].Status; got != DeletionStatusCompleted {
+		t.Fatalf("expected stale deletion recovered to COMPLETED, got %s", got)
+	}
+	if !repo.purgedUsers[googleID] {
+		t.Fatalf("expected user %s to be purged during recovery", googleID)
 	}
 }

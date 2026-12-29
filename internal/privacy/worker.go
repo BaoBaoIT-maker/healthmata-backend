@@ -80,10 +80,28 @@ func (w *BoundedWorker) Shutdown(ctx context.Context) error {
 	}
 }
 
+// RecoverStaleJobs re-enqueues queued or interrupted export and deletion jobs after a server restart.
+func (w *BoundedWorker) RecoverStaleJobs(ctx context.Context) {
+	staleBefore := w.nowFn().Add(-config.PrivacyStaleJobTimeout)
+	if exportIDs, err := w.repo.ListStaleOrQueuedExports(ctx, staleBefore, config.PrivacyRecoveryBatchLimit); err == nil {
+		for _, id := range exportIDs {
+			w.EnqueueExport(id)
+		}
+	}
+	if dels, err := w.repo.ListStaleOrPendingDeletions(ctx, staleBefore, config.PrivacyRecoveryBatchLimit); err == nil {
+		for _, d := range dels {
+			if d.AccountID != nil && *d.AccountID != "" {
+				w.EnqueueDeletion(d.ID, *d.AccountID)
+			}
+		}
+	}
+}
+
 // ProcessExportJob claims a queued export job, gathers raw data up to cutoff_at, and persists the JSON artifact.
 func (w *BoundedWorker) ProcessExportJob(ctx context.Context, exportID string) {
 	nowUTC := w.nowFn()
-	job, claimed, err := w.repo.ClaimExportJob(ctx, exportID, nowUTC)
+	staleBefore := nowUTC.Add(-config.PrivacyStaleJobTimeout)
+	job, claimed, err := w.repo.ClaimExportJob(ctx, exportID, staleBefore, nowUTC)
 	if err != nil || !claimed {
 		return
 	}

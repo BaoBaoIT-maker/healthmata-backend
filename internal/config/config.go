@@ -149,8 +149,10 @@ const (
 	PrivacyExportMaxRangeDays         = 365
 	PrivacyExportListLimit            = 50
 	PrivacyWorkerConcurrency          = 2
-	PrivacyWorkerQueueSize            = 16
 	PrivacyWorkerJobTimeout           = 2 * time.Minute
+	PrivacyStaleJobTimeout            = 3 * time.Minute
+	PrivacyRecoveryBatchLimit         = 20
+	PrivacyStartupRecoveryTimeout     = 5 * time.Second
 	PrivacyDeletionTrackingCodePrefix = "DEL-"
 	PrivacyDeletionTrackingCodeLength = 8
 	PrivacyDeletionTrackingTokenBytes = 32

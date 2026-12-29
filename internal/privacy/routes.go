@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/gin-gonic/gin"
@@ -46,6 +47,12 @@ func InitModule(router gin.IRouter, db *sql.DB, authMW gin.HandlerFunc, author a
 	worker := NewBoundedWorker(repo, config.PrivacyWorkerConcurrency)
 	svc := NewService(repo, author, worker, invalidator)
 	h := NewHandler(svc)
+
+	if db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), config.PrivacyStartupRecoveryTimeout)
+		worker.RecoverStaleJobs(ctx)
+		cancel()
+	}
 
 	sec := config.DefaultSecurityPolicy()
 	keyByUser := middleware.KeyByContextKeyOrIP(ContextKeyUserID)
