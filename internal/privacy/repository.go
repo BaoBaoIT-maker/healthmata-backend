@@ -376,7 +376,7 @@ func (r *pgRepository) BuildExportBundle(ctx context.Context, job ExportJob) (*E
 		_ = mRows.Close()
 
 		dRows, err := r.db.QueryContext(ctx, `
-			SELECT de.id, de.occurrence_id, de.schedule_id, de.event_type, o.scheduled_at,
+			SELECT de.id, de.occurrence_id, o.schedule_id, de.event_type, o.scheduled_at,
 				de.reported_taken_at, de.recorded_at, COALESCE(de.note, ''),
 				CASE WHEN de.actor_account_id = p.owner_account_id THEN $5 ELSE $6 END
 			FROM dose_events de
@@ -384,7 +384,7 @@ func (r *pgRepository) BuildExportBundle(ctx context.Context, job ExportJob) (*E
 			JOIN profiles p ON p.id = de.profile_id
 			WHERE de.profile_id = $1::uuid
 				AND de.recorded_at >= $2 AND de.recorded_at <= $3
-				AND de.created_at <= $4
+				AND de.recorded_at <= $4
 			ORDER BY de.recorded_at ASC
 		`, job.ProfileID, rangeStart, rangeEnd, job.CutoffAt, RoleOwner, RoleCaregiver)
 		if err != nil {
@@ -481,7 +481,7 @@ func (r *pgRepository) BuildExportBundle(ctx context.Context, job ExportJob) (*E
 
 		rRows, err := r.db.QueryContext(ctx, `
 			SELECT rev.id, rev.health_record_id, rev.version, COALESCE(rev.reason, ''),
-				rev.previous_value, rev.new_value, rev.created_at,
+				rev.previous_payload, rev.new_payload, rev.created_at,
 				CASE WHEN rev.actor_account_id = p.owner_account_id THEN $5 ELSE $6 END
 			FROM health_record_revisions rev
 			JOIN health_records hr ON hr.id = rev.health_record_id
