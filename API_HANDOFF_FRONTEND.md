@@ -2605,20 +2605,23 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 
 > **Nguyên tắc bắt buộc (`HM-FLOW-13`):**
 > - **Thanh toán ≠ Xác minh ≠ Quyền lợi ≠ Quyền dữ liệu sức khỏe.** Mua Family Plus **không** tạo `access_grants` xem hồ sơ người thân; hết hạn gói **không** xóa dữ liệu gốc, **không** khóa tính năng cơ bản hoặc xuất dữ liệu gốc (Flow 10).
-> - **Flow 12 (`POST /profiles/:profileId/reports`):** hỗ trợ thêm trường tùy chọn `"template": "STANDARD" | "FAMILY_PLUS"` (mặc định `"STANDARD"` miễn phí). Nếu gửi `"FAMILY_PLUS"` mà chưa có quyền lợi Plus → trả `403 ENTITLEMENT_REQUIRED` để FE điều hướng sang `s35`.
+> - **Chuẩn envelope toàn cục:** Mọi response thành công có dạng `{ "success": true, "data": {...}, "message": "SUCCESS" }`. Mọi response lỗi có dạng `{ "success": false, "error": { "code": "...", "message": "...", "request_id": "...", "fields": {...} } }`.
+> - **Flow 12 (`POST /api/v1/profiles/:profileId/reports`):** hỗ trợ thêm trường tùy chọn `"template": "STANDARD" | "FAMILY_PLUS"` (mặc định `"STANDARD"` miễn phí). Nếu gửi `"FAMILY_PLUS"` mà chủ hồ sơ chưa có quyền lợi Plus → trả `403 ENTITLEMENT_REQUIRED` để FE điều hướng sang `s35`.
 > - **Sandbox Simulator:** chỉ bật khi biến môi trường `BILLING_ENABLE_SANDBOX_SIMULATOR=true` (mặc định tắt trên Production). Hai kênh `APPLE_APP_STORE` / `GOOGLE_PLAY` trả `503 CHANNEL_NOT_CONFIGURED` cho tới khi gắn credentials thật.
 
 ### 9.1. `GET /api/v1/billing/offers?locale=vi` (`s35`)
-- **Auth:** Bearer Token.
+- **Auth:** `Authorization: Bearer <access_token>`
+- **Query params:** `locale` (`vi` | `en`, tùy chọn — mặc định đọc `Accept-Language` hoặc `vi`).
 - **Response `200 OK`:**
 ```json
 {
+  "success": true,
   "data": {
     "catalog_available": true,
     "locale": "vi",
     "items": [
       {
-        "offer_id": "uuid",
+        "offer_id": "b7c2f3f0-8a1e-4b3a-9e0e-1234567890ab",
         "code": "family_plus_monthly",
         "billing_period": "MONTHLY",
         "price_minor": 59000,
@@ -2631,25 +2634,56 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
         ],
         "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
         "version": 1
+      },
+      {
+        "offer_id": "c8d3e4f1-9b2f-4c4b-af1f-2345678901bc",
+        "code": "family_plus_yearly",
+        "billing_period": "YEARLY",
+        "price_minor": 590000,
+        "currency": "VND",
+        "title": "Family Plus · Hàng năm",
+        "features": [
+          "Báo cáo nâng cao Family Plus",
+          "Mẫu tổng hợp mở rộng cho gia đình",
+          "Tiết kiệm 2 tháng so với gói hàng tháng"
+        ],
+        "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
+        "version": 1
       }
     ],
     "core_notice": "Các tính năng cơ bản (lịch thuốc, ghi nhận sức khỏe, chia sẻ gia đình theo quyền và xuất dữ liệu gốc) luôn miễn phí và tách biệt khỏi Family Plus."
-  }
+  },
+  "message": "SUCCESS"
 }
 ```
+*(Nếu `catalog_available: false` → màn `s35` hiển thị "Chưa khả dụng", **không** tự điền giá `0 đ` hay giá cũ).*
 
 ### 9.2. `GET /api/v1/billing/entitlement` (`s35`, `s36`, Flow 12)
-- **Auth:** Bearer Token.
-- **Response `200 OK`:**
+- **Auth:** `Authorization: Bearer <access_token>`
+- **Response `200 OK` (Khi chưa có gói — `FREE`):**
 ```json
 {
+  "success": true,
+  "data": {
+    "has_active_plus": false,
+    "effective_status": "FREE",
+    "feature_codes": [],
+    "server_time": "2026-12-30T03:01:00Z"
+  },
+  "message": "SUCCESS"
+}
+```
+- **Response `200 OK` (Khi đang có gói — `ACTIVE`):**
+```json
+{
+  "success": true,
   "data": {
     "has_active_plus": true,
     "effective_status": "ACTIVE",
     "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
     "subscription": {
-      "subscription_id": "uuid",
-      "beneficiary_profile_id": "uuid",
+      "subscription_id": "11111111-2222-4333-8444-555555555555",
+      "beneficiary_profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
       "offer_code": "family_plus_monthly",
       "channel": "SANDBOX_SIMULATOR",
       "external_subscription_id": "SUB-SBX-1234ABCD",
@@ -2662,28 +2696,50 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
       "updated_at": "2026-12-30T03:00:00Z"
     },
     "server_time": "2026-12-30T03:01:00Z"
-  }
+  },
+  "message": "SUCCESS"
 }
 ```
-*(Trạng thái `effective_status`: `FREE`, `PENDING_VERIFICATION`, `ACTIVE`, `CANCEL_SCHEDULED`, `GRACE_PERIOD`, `EXPIRED`, `REFUNDED`, `REVOKED`.)*
+*(Giá trị `effective_status`: `FREE`, `PENDING_VERIFICATION`, `ACTIVE`, `CANCEL_SCHEDULED`, `GRACE_PERIOD`, `EXPIRED`, `REFUNDED`, `REVOKED`. Luôn dùng `server_time` thay vì giờ máy client.)*
 
 ### 9.3. `POST /api/v1/billing/sandbox/checkout-token` (chỉ bật khi `BILLING_ENABLE_SANDBOX_SIMULATOR=true`)
+- **Mục đích:** Mô phỏng sheet thanh toán native (`s35-checkout`) trả về `receipt` đã ký HMAC-SHA256 cho FE & QA test full luồng mà chưa cần key Apple/Google.
+- **Auth:** `Authorization: Bearer <access_token>`
 - **Request:**
 ```json
 {
   "offer_code": "family_plus_monthly",
+  "external_subscription_id": "SUB-SBX-OPTIONAL",
+  "external_tx_id": "TX-SBX-OPTIONAL",
   "outcome": "VERIFIED"
 }
 ```
-*(`outcome`: `VERIFIED` | `PENDING` | `REVOKED`.)*
-- **Response `200 OK`:** trả về `receipt` đã ký HMAC-SHA256 kèm `external_subscription_id`, `external_tx_id`, `offer_version`.
+*(`outcome`: `VERIFIED` mặc định | `PENDING` | `REVOKED`.)*
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "channel": "SANDBOX_SIMULATOR",
+    "offer_code": "family_plus_monthly",
+    "offer_version": 1,
+    "external_subscription_id": "SUB-SBX-1234ABCD",
+    "external_tx_id": "TX-SBX-5678EFGH",
+    "outcome": "VERIFIED",
+    "receipt": "<base64url-payload>.<hmac-sha256-hex>",
+    "expires_hint": "2027-01-29T03:00:00Z"
+  },
+  "message": "SUCCESS"
+}
+```
 
 ### 9.4. `POST /api/v1/billing/purchases/verify` (`s35-checkout` → `s36`)
-- **Header:** `Idempotency-Key: <unique-key>` (khuyến nghị).
+- **Auth:** `Authorization: Bearer <access_token>`
+- **Headers:** `Content-Type: application/json`, `Idempotency-Key: <unique-key>` *(khuyến nghị)*
 - **Request:**
 ```json
 {
-  "beneficiary_profile_id": "<owner-profile-uuid>",
+  "beneficiary_profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
   "offer_code": "family_plus_monthly",
   "offer_version": 1,
   "channel": "SANDBOX_SIMULATOR",
@@ -2692,59 +2748,251 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
   "external_tx_id": "TX-SBX-5678EFGH"
 }
 ```
-- **Response:**
-  - `200 OK` khi xác minh xong (`ACTIVE`).
-  - `202 Accepted` khi đang chờ (`PENDING_VERIFICATION`).
-  - `409 OFFER_CHANGED` khi `offer_version` cũ.
-  - `409 BINDING_CONFLICT` khi `external_subscription_id` đã gắn tài khoản khác.
-  - `401 INVALID_RECEIPT` khi chữ ký receipt sai/bị sửa.
-  - `503 CHANNEL_NOT_CONFIGURED` khi gọi kênh Apple/Google chưa cấu hình key.
-
-### 9.5. `POST /api/v1/billing/subscriptions/cancel-renewal` (`s36` + popup `cancelRenewal`)
-- **Request:**
+*(Ghi chú: `beneficiary_profile_id` bắt buộc thuộc quyền chủ hồ sơ `owner`; người thân `caregiver` không thể mua gói đứng tên hồ sơ người khác.)*
+- **Response `200 OK` (Xác minh xong — `ACTIVE`):**
 ```json
 {
-  "expected_version": 1
+  "success": true,
+  "data": {
+    "operation_id": "pm-bill-verify-TX-SBX-5678EFGH",
+    "entitlement": {
+      "has_active_plus": true,
+      "effective_status": "ACTIVE",
+      "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
+      "subscription": {
+        "subscription_id": "11111111-2222-4333-8444-555555555555",
+        "beneficiary_profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "offer_code": "family_plus_monthly",
+        "channel": "SANDBOX_SIMULATOR",
+        "external_subscription_id": "SUB-SBX-1234ABCD",
+        "is_sandbox": true,
+        "status": "ACTIVE",
+        "auto_renew": true,
+        "current_period_start": "2026-12-30T03:00:00Z",
+        "current_period_end": "2027-01-29T03:00:00Z",
+        "version": 2,
+        "updated_at": "2026-12-30T03:00:05Z"
+      },
+      "server_time": "2026-12-30T03:00:05Z"
+    },
+    "subscription": {
+      "subscription_id": "11111111-2222-4333-8444-555555555555",
+      "beneficiary_profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "offer_code": "family_plus_monthly",
+      "channel": "SANDBOX_SIMULATOR",
+      "external_subscription_id": "SUB-SBX-1234ABCD",
+      "is_sandbox": true,
+      "status": "ACTIVE",
+      "auto_renew": true,
+      "current_period_start": "2026-12-30T03:00:00Z",
+      "current_period_end": "2027-01-29T03:00:00Z",
+      "version": 2,
+      "updated_at": "2026-12-30T03:00:05Z"
+    }
+  },
+  "message": "SUCCESS"
 }
 ```
-- **Response `200 OK`:** trả `subscription.status = "CANCEL_SCHEDULED"`, `auto_renew = false`, **vẫn giữ `entitlement.has_active_plus = true` tới `current_period_end`**.
+- **Response `202 Accepted` (Chờ xác minh — `PENDING_VERIFICATION`):**
+  Cùng cấu trúc JSON như trên nhưng `subscription.status = "PENDING_VERIFICATION"`, `entitlement.has_active_plus = false`, `entitlement.feature_codes = []`. FE hiển thị nút *"Kiểm tra trạng thái xác minh"* trên `s36`.
 
-### 9.6. `POST /api/v1/billing/purchases/restore` (`s36-restore`)
+### 9.5. `POST /api/v1/billing/subscriptions/cancel-renewal` (`s36` + popup `cancelRenewal`)
+- **Auth:** `Authorization: Bearer <access_token>`
+- **Headers:** `Content-Type: application/json`, `Idempotency-Key: <unique-key>`
 - **Request:**
 ```json
 {
-  "beneficiary_profile_id": "<owner-profile-uuid>",
+  "expected_version": 2
+}
+```
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "operation_id": "pm-bill-cancel-SUB-SBX-1234ABCD",
+    "entitlement": {
+      "has_active_plus": true,
+      "effective_status": "CANCEL_SCHEDULED",
+      "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
+      "subscription": {
+        "subscription_id": "11111111-2222-4333-8444-555555555555",
+        "beneficiary_profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "offer_code": "family_plus_monthly",
+        "channel": "SANDBOX_SIMULATOR",
+        "external_subscription_id": "SUB-SBX-1234ABCD",
+        "is_sandbox": true,
+        "status": "CANCEL_SCHEDULED",
+        "auto_renew": false,
+        "current_period_start": "2026-12-30T03:00:00Z",
+        "current_period_end": "2027-01-29T03:00:00Z",
+        "version": 3,
+        "updated_at": "2026-12-30T03:05:00Z"
+      },
+      "server_time": "2026-12-30T03:05:00Z"
+    },
+    "subscription": {
+      "subscription_id": "11111111-2222-4333-8444-555555555555",
+      "beneficiary_profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "offer_code": "family_plus_monthly",
+      "channel": "SANDBOX_SIMULATOR",
+      "external_subscription_id": "SUB-SBX-1234ABCD",
+      "is_sandbox": true,
+      "status": "CANCEL_SCHEDULED",
+      "auto_renew": false,
+      "current_period_start": "2026-12-30T03:00:00Z",
+      "current_period_end": "2027-01-29T03:00:00Z",
+      "version": 3,
+      "updated_at": "2026-12-30T03:05:00Z"
+    }
+  },
+  "message": "SUCCESS"
+}
+```
+*(Tắt gia hạn **không** hoàn tiền và **không** cắt quyền giữa kỳ.)*
+
+### 9.6. `POST /api/v1/billing/purchases/restore` (`s36-restore`)
+- **Auth:** `Authorization: Bearer <access_token>`
+- **Request:**
+```json
+{
+  "beneficiary_profile_id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
   "channel": "SANDBOX_SIMULATOR",
   "receipt": "<signed-store-receipt>",
   "external_subscription_id": "SUB-SBX-1234ABCD"
 }
 ```
-- **Response `200 OK`:** `data.result` luôn là 1 trong 4 kết quả tường minh:
-  - `RESTORED`
-  - `NO_VALID_PURCHASE`
-  - `BINDING_CONFLICT`
-  - `PENDING_VERIFICATION`
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "result": "RESTORED",
+    "entitlement": {
+      "has_active_plus": true,
+      "effective_status": "CANCEL_SCHEDULED",
+      "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
+      "subscription": { "...": "..." },
+      "server_time": "2026-12-30T03:10:00Z"
+    },
+    "subscription": { "...": "..." }
+  },
+  "message": "SUCCESS"
+}
+```
+*(`data.result` luôn là 1 trong 4 kết quả tường minh: `RESTORED` | `NO_VALID_PURCHASE` | `BINDING_CONFLICT` | `PENDING_VERIFICATION`. Với gói Năm, thời hạn luôn neo theo ngày mua gốc `issued_at + 365 ngày` — Restore không kéo dài hạn dùng.)*
 
 ### 9.7. `GET /api/v1/billing/transactions?limit=20` (`s36`)
-- **Response `200 OK`:** sổ cái bất biến (`tx_type`: `PURCHASE`, `RENEWAL`, `CANCEL_RENEWAL`, `REFUND`, `REVOKE`, `RECONCILE`), không bao giờ trả `receipt_hash` hay raw receipt.
+- **Auth:** `Authorization: Bearer <access_token>`
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "transaction_id": "uuid",
+        "subscription_id": "11111111-2222-4333-8444-555555555555",
+        "offer_id": "b7c2f3f0-8a1e-4b3a-9e0e-1234567890ab",
+        "offer_code": "family_plus_monthly",
+        "channel": "SANDBOX_SIMULATOR",
+        "is_sandbox": true,
+        "external_subscription_id": "SUB-SBX-1234ABCD",
+        "actor_account_id": "user-uuid",
+        "external_tx_id": "TX-SBX-5678EFGH",
+        "tx_type": "PURCHASE",
+        "status": "VERIFIED",
+        "amount_minor": 59000,
+        "currency": "VND",
+        "note": "",
+        "occurred_at": "2026-12-30T03:00:00Z",
+        "created_at": "2026-12-30T03:00:05Z"
+      }
+    ]
+  },
+  "message": "SUCCESS"
+}
+```
+*(`tx_type`: `PURCHASE`, `RENEWAL`, `CANCEL_RENEWAL`, `REFUND`, `REVOKE`, `RECONCILE`. Không bao giờ trả `receipt_hash` hay raw receipt.)*
 
 ### 9.8. `POST /api/v1/billing/webhooks/:channel` (Server-to-Server)
-- Public endpoint, giới hạn IP rate limit, bắt buộc chữ ký `X-Billing-Signature` hợp lệ (HMAC với `SANDBOX_SIMULATOR`).
-- Chống replay (`IGNORED_DUPLICATE`) và chống event cũ hồi sinh quyền sau `REFUNDED`/`REVOKED` (`IGNORED_STALE`).
+- **Public endpoint** (IP rate-limited, bắt buộc header `X-Billing-Signature` hợp lệ).
+- **Request (`SANDBOX_SIMULATOR`):**
+```json
+{
+  "external_subscription_id": "SUB-SBX-1234ABCD",
+  "external_tx_id": "WH-REF-001",
+  "tx_type": "REFUND",
+  "occurred_at": "2026-12-30T04:00:00Z"
+}
+```
+*(`tx_type`: `PURCHASE`, `RENEWAL`, `CANCEL_RENEWAL`, `REFUND`, `REVOKE`.)*
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "event_type": "REFUND",
+    "result": "PROCESSED"
+  },
+  "message": "SUCCESS"
+}
+```
+*(`result`: `PROCESSED` | `IGNORED_DUPLICATE` | `IGNORED_STALE`. Event cũ đến muộn **không** hồi sinh gói đã `REFUNDED`/`REVOKED` và **không** ghi dòng tiền giả vào sổ cái.)*
 
 ### 9.9. `GET /api/v1/billing/ops/transactions?is_sandbox=false&limit=20` (`ops06`, role `FINANCE` hoặc `SUPPORT`)
-- Kiểm tra `users.system_role` (`FINANCE` hoặc `SUPPORT`) từ `UserStatusCache`. User thường nhận `403 ACCESS_DENIED`.
-- Cho phép lọc `?is_sandbox=false` để Finance đối soát doanh thu thực không lẫn giao dịch sandbox.
+- **Auth:** `Authorization: Bearer <access_token>` (kiểm tra `users.system_role` ∈ `{FINANCE, SUPPORT}` từ `UserStatusCache`; user thường nhận `403 ACCESS_DENIED`).
+- **Response `200 OK`:** Cùng cấu trúc `data.items` như mục `9.7`. Dùng `?is_sandbox=false` để Finance đối soát doanh thu thực không lẫn giao dịch sandbox.
 
 ### 9.10. `POST /api/v1/billing/ops/reconcile` (`ops06`, chỉ role `FINANCE`)
-- Kiểm tra `users.system_role === "FINANCE"` từ `UserStatusCache`. User thường nhận `403 ACCESS_DENIED`.
+- **Auth:** `Authorization: Bearer <access_token>` (kiểm tra `users.system_role === "FINANCE"` từ `UserStatusCache`; role khác nhận `403 ACCESS_DENIED`).
 - **Request:**
 ```json
 {
-  "subscription_id": "<sub-uuid>",
+  "subscription_id": "11111111-2222-4333-8444-555555555555",
   "target_status": "REFUNDED",
   "note": "Confirmed refund on store ledger",
-  "expected_version": 2
+  "expected_version": 3
 }
 ```
-- **Response `200 OK`:** cập nhật trạng thái gói và ghi thêm 1 dòng `RECONCILE` (`amount_minor = 0`, `actor_account_id = finance_user_id`) vào sổ cái bất biến.
+*(`target_status`: `ACTIVE` | `REFUNDED` | `PENDING_VERIFICATION`.)*
+- **Response `200 OK`:** Trả về `SubscriptionView` đã cập nhật và ghi thêm 1 dòng audit `RECONCILE` (`amount_minor = 0`, `actor_account_id = finance_user_id`) vào sổ cái bất biến.
+
+### 9.11. Tích hợp Flow 12 (`POST /api/v1/profiles/:profileId/reports`)
+- **Request bổ sung trường tùy chọn `template`:**
+```json
+{
+  "period_days": 7,
+  "locale": "vi",
+  "template": "FAMILY_PLUS",
+  "scope": { "health": true, "medication": false }
+}
+```
+- `template` bỏ trống hoặc `"STANDARD"` → miễn phí bình thường (`202 Accepted`).
+- `template: "FAMILY_PLUS"` khi chủ hồ sơ chưa có Family Plus → **`403 Forbidden`**:
+```json
+{
+  "success": false,
+  "error": {
+    "code": "ENTITLEMENT_REQUIRED",
+    "message": "Family Plus entitlement is required for this report template",
+    "request_id": "..."
+  }
+}
+```
+
+### 9.12. Bảng mã lỗi Flow 13
+| HTTP | `error.code` | Ý nghĩa & Hành động gợi ý cho FE |
+| :--- | :--- | :--- |
+| `401` | `AUTH_REQUIRED` | Chưa đăng nhập / JWT hết hạn. |
+| `401` | `INVALID_RECEIPT` | Chữ ký receipt/webhook không hợp lệ hoặc sai payload → **không** báo đã mua. |
+| `403` | `ACCESS_DENIED` | Không phải chủ hồ sơ `beneficiary_profile_id` hoặc thiếu role `FINANCE`/`SUPPORT` trên `ops06`. |
+| `403` | `ENTITLEMENT_REQUIRED` | *(Flow 12)* Chọn `template: "FAMILY_PLUS"` khi chưa có Plus → điều hướng sang `s35`. |
+| `404` | `RESOURCE_NOT_FOUND` | Không tìm thấy `offer_code` hoặc subscription. |
+| `409` | `OFFER_CHANGED` | Giá/version gói đã đổi → gọi lại `GET /billing/offers` cho user xem lại trước khi mua. |
+| `409` | `BINDING_CONFLICT` | Subscription đã gắn với tài khoản HealMata khác → không tự chuyển gói. |
+| `409` | `VERSION_CONFLICT` | `expected_version` cũ → refresh `GET /billing/entitlement`. |
+| `409` | `RESOURCE_STATE_CONFLICT` | Tài khoản đang có 1 gói Family Plus khác còn hiệu lực. |
+| `409` | `OPERATION_KEY_REUSED` | Tái sử dụng `Idempotency-Key` với payload khác. |
+| `422` | `VALIDATION_FAILED` | Thiếu hoặc sai định dạng field (kèm `error.fields`). |
+| `503` | `CHANNEL_NOT_CONFIGURED` | Kênh `APPLE_APP_STORE` / `GOOGLE_PLAY` chưa cấu hình key hoặc `SANDBOX_SIMULATOR` đang tắt trên Production. |
