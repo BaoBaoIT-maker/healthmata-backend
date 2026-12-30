@@ -41,7 +41,7 @@
       }
     },
     {
-      "name": "14.03 Get Doctor Slots Tomorrow (s51)",
+      "name": "14.03 Get Doctor Slots (s51)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
         "const avail = pm.response.json().data.slots.filter(s => s.available);",
@@ -52,11 +52,29 @@
       "request": {
         "method": "GET",
         "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
-        "url": "{{baseUrl}}/doctors/{{doctorId}}/slots?date=2027-01-15"
+        "url": "{{baseUrl}}/doctors/{{doctorId}}/slots?date=2027-01-16"
       }
     },
     {
-      "name": "14.04 Create Hold (s51 -> s52)",
+      "name": "14.04 Negative - Off-Grid Slot Rejected (422)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('422 VALIDATION_FAILED', () => {",
+        "  pm.response.to.have.status(422);",
+        "  pm.expect(pm.response.json().error.code).to.eql('VALIDATION_FAILED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"doctor_id\":\"{{doctorId}}\",\"patient_profile_id\":\"{{profileId}}\",\"slot_start_at\":\"2027-01-16T03:17:00Z\",\"reason\":\"Off grid\",\"confirm_patient\":true}" },
+        "url": "{{baseUrl}}/bookings/holds"
+      }
+    },
+    {
+      "name": "14.05 Create Hold (s51 -> s52)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('201 Created', () => pm.response.to.have.status(201));",
         "const b = pm.response.json().data.booking;",
@@ -155,6 +173,24 @@
       }
     },
     {
+      "name": "15.02b Negative - Reschedule To Same Slot (422)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('422 VALIDATION_FAILED', () => {",
+        "  pm.response.to.have.status(422);",
+        "  pm.expect(pm.response.json().error.code).to.eql('VALIDATION_FAILED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"new_slot_start_at\":\"{{slot1}}\",\"expected_version\":{{bookingVersion}}}" },
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/reschedule"
+      }
+    },
+    {
       "name": "15.03 Reschedule Atomically (s52-change)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
@@ -172,13 +208,13 @@
       }
     },
     {
-      "name": "15.04 Cancel Booking & Create Refund (POP18 -> s58)",
+      "name": "15.04 Cancel Booking & Refund (POP18 -> s58)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
         "const d = pm.response.json().data;",
-        "pm.test('CANCELED with PENDING refund', () => {",
+        "pm.test('CANCELED with VERIFIED sandbox refund', () => {",
         "  pm.expect(d.booking.status).to.eql('CANCELED');",
-        "  pm.expect(d.refund.status).to.eql('PENDING');",
+        "  pm.expect(d.refund.status).to.eql('VERIFIED');",
         "});"
       ] } }],
       "request": {
@@ -193,19 +229,7 @@
       }
     },
     {
-      "name": "15.05 Poll Refund -> PROCESSING (s58)",
-      "event": [{ "listen": "test", "script": { "exec": [
-        "pm.test('200 OK', () => pm.response.to.have.status(200));",
-        "pm.test('Status PROCESSING', () => pm.expect(pm.response.json().data.status).to.eql('PROCESSING'));"
-      ] } }],
-      "request": {
-        "method": "GET",
-        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
-        "url": "{{baseUrl}}/bookings/{{bookingId}}/refund?poll=true"
-      }
-    },
-    {
-      "name": "15.06 Poll Refund -> VERIFIED (s58)",
+      "name": "15.05 Get Refund Status (s58)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
         "pm.test('Status VERIFIED', () => pm.expect(pm.response.json().data.status).to.eql('VERIFIED'));"
@@ -214,6 +238,63 @@
         "method": "GET",
         "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
         "url": "{{baseUrl}}/bookings/{{bookingId}}/refund?poll=true"
+      }
+    },
+    {
+      "name": "15.06 Hold For Late-After-Expiry Branch",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('201 Created', () => pm.response.to.have.status(201));",
+        "pm.collectionVariables.set('lateBookingId', pm.response.json().data.booking.booking_id);"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-late-{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"doctor_id\":\"{{doctorId}}\",\"patient_profile_id\":\"{{profileId}}\",\"slot_start_at\":\"{{slot1}}\",\"reason\":\"Late payment test\",\"confirm_patient\":true}" },
+        "url": "{{baseUrl}}/bookings/holds"
+      }
+    },
+    {
+      "name": "15.07 Sandbox Pay LATE_AFTER_EXPIRY -> PAID_UNCONFIRMED (s54)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('PAID_UNCONFIRMED & needs_refund=true', () => {",
+        "  pm.expect(d.booking.status).to.eql('PAID_UNCONFIRMED');",
+        "  pm.expect(d.needs_refund).to.eql(true);",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"outcome\":\"LATE_AFTER_EXPIRY\"}" },
+        "url": "{{baseUrl}}/bookings/{{lateBookingId}}/sandbox/pay"
+      }
+    },
+    {
+      "name": "15.08 Request Refund for PAID_UNCONFIRMED (s58)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('202 Accepted', () => pm.response.to.have.status(202));",
+        "const d = pm.response.json().data;",
+        "pm.test('CANCELED with refund created', () => {",
+        "  pm.expect(d.booking.status).to.eql('CANCELED');",
+        "  pm.expect(d.refund.status).to.eql('VERIFIED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"reason\":\"Hold expired before payment settled\"}" },
+        "url": "{{baseUrl}}/bookings/{{lateBookingId}}/refund/request"
       }
     }
   ]

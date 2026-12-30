@@ -2748,7 +2748,7 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
   "external_tx_id": "TX-SBX-5678EFGH"
 }
 ```
-*(Ghi chú: `beneficiary_profile_id` bắt buộc thuộc quyền chủ hồ sơ `owner`; người thân `caregiver` không thể mua gói đứng tên hồ sơ người khác.)*
+*(Ghi chú: `beneficiary_profile_id` bắt buộc thuộc quyền chủ hồ sơ `owner`; người thân `caregiver` không thể mua gói đứng tên hồ sơ người khác. Khi dùng kênh quốc tế `channel: "STRIPE"`, truyền `receipt` là Stripe `PaymentIntent` ID `pi_...` hoặc `Subscription` ID `sub_...` — backend gọi trực tiếp Stripe API để xác thực trước khi kích hoạt.)*
 - **Response `200 OK` (Xác minh xong — `ACTIVE`):**
 ```json
 {
@@ -2916,7 +2916,9 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 *(`tx_type`: `PURCHASE`, `RENEWAL`, `CANCEL_RENEWAL`, `REFUND`, `REVOKE`, `RECONCILE`. Không bao giờ trả `receipt_hash` hay raw receipt.)*
 
 ### 9.8. `POST /api/v1/billing/webhooks/:channel` (Server-to-Server)
-- **Public endpoint** (IP rate-limited, bắt buộc header `X-Billing-Signature` hợp lệ).
+- **Public endpoint** (IP rate-limited).
+  - Với `SANDBOX_SIMULATOR`: bắt buộc header `X-Billing-Signature` hợp lệ.
+  - Với `STRIPE`: bắt buộc header `Stripe-Signature` (HMAC-SHA256 + cửa sổ chống replay **5 phút**). Hỗ trợ event `payment_intent.succeeded`, `invoice.paid`, `charge.refunded`, `customer.subscription.deleted`.
 - **Request (`SANDBOX_SIMULATOR`):**
 ```json
 {
@@ -3066,12 +3068,16 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
   "confirm_patient": true
 }
 ```
-- **Response `201 Created`:** trả `operation_id` và `booking` (`status: "HELD"`, `payment_status: "UNPAID"`, `hold_expires_at`, `quote_amount_minor: 240000`, `cancel_cutoff_hours: 2`, `version: 1`). Nếu slot đã bị giữ/đặt → `409 SLOT_UNAVAILABLE`.
+- **Response `201 Created`:** trả `operation_id` và `booking` (`status: "HELD"`, `payment_status: "UNPAID"`, `hold_expires_at`, `quote_amount_minor: 240000`, `cancel_cutoff_hours: 2`, `version: 1`).
+  - Nếu `slot_start_at` không khớp `daily_slots` theo `timezone` bác sĩ hoặc lệch giây → **`422 VALIDATION_FAILED`**.
+  - Nếu slot đã bị giữ/đặt → **`409 SLOT_UNAVAILABLE`**.
 
 ### 10.4. `POST /api/v1/bookings/:bookingId/checkout` (`s52` → `s53`)
 - **Response `200 OK`:**
   - Khi `PAYMENT_GATEWAY=STRIPE`: `{ "action_type": "STRIPE_PAYMENT_SHEET", "reference_code": "PAY-...", "client_secret": "pi_..._secret_...", "amount_minor": 240000, "currency": "VND", "hold_expires_at": "..." }`.
   - Khi `PAYMENT_GATEWAY=SANDBOX`: `{ "action_type": "SANDBOX", "reference_code": "PAY-...", "amount_minor": 240000, "currency": "VND", "hold_expires_at": "..." }`.
+  - **Lưu ý UX (Stripe PaymentSheet):** Sau khi PaymentSheet đóng trên app, FE gọi **bounded short polling** `GET /api/v1/bookings/:bookingId` mỗi **1.5–2 giây**, tối đa **6–8 lần (~15 giây)** rồi dừng và hiện nút *"Kiểm tra lại"* (không poll vô hạn).
+  - Nếu hold đã hết hạn → **`409 HOLD_EXPIRED`**.
 
 ### 10.5. `POST /api/v1/bookings/:bookingId/sandbox/pay` *(chỉ bật khi `PAYMENT_GATEWAY=SANDBOX`)*
 - **Request:** `{ "outcome": "CONFIRMED" }` hoặc `{ "outcome": "LATE_AFTER_EXPIRY" }`.
@@ -3081,21 +3087,46 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 
 ### 10.6. `GET /api/v1/bookings` (`s55`) & `GET /api/v1/bookings/:bookingId` (`s56`, `s54`)
 - Trả danh sách / chi tiết lịch kèm `status` và `payment_status` tách riêng, cộng `refund` nếu có.
+- **Quyền xem:** Cả người đặt (`booker_account_id`) **và** chủ hồ sơ bệnh nhân (`profiles.owner_account_id`) đều xem được lịch khám đặt cho hồ sơ đó.
 
 ### 10.7. `GET /api/v1/bookings/:bookingId/change-preview` (`s57`)
 - **Response `200 OK`:** trả `can_reschedule`, `can_cancel`, `eligible_for_full_refund`, `estimated_refund_minor`, `cancel_cutoff_hours`, `version`, `server_time`.
 
 ### 10.8. `POST /api/v1/bookings/:bookingId/reschedule` (`s52-change`)
 - **Request:** `{ "new_slot_start_at": "2026-12-31T07:30:00Z", "expected_version": 2 }`
-- **Response `200 OK`:** đổi lịch nguyên tử trong 1 transaction DB. Nếu slot mới đã đầy → `409 SLOT_UNAVAILABLE` và **lịch cũ giữ nguyên 100%**.
+- **Response `200 OK`:** đổi lịch nguyên tử trong 1 transaction DB.
+  - Nếu `new_slot_start_at` trùng slot hiện tại hoặc lệch `daily_slots` → **`422 VALIDATION_FAILED`**.
+  - Nếu quá mốc cutoff (< 2 giờ trước giờ khám) → **`409 RESOURCE_STATE_CONFLICT`**.
+  - Nếu slot mới đã đầy → **`409 SLOT_UNAVAILABLE`** và **lịch cũ giữ nguyên 100%**.
 
 ### 10.9. `POST /api/v1/bookings/:bookingId/cancel` (`s57` + `POP18`) & `POST /api/v1/bookings/:bookingId/refund/request` (`s54` → `s58`)
 - **Request cancel:** `{ "reason": "Bận lịch đột xuất", "expected_version": 3 }`
-- **Response `200 OK`:** `booking.status = "CANCELED"` (giải phóng slot ngay) + `refund` (`status: "PENDING"`, `reference_code: "REF-..."`) nếu hủy trước mốc cutoff.
-- Với ca `PAID_UNCONFIRMED`: gọi `POST /api/v1/bookings/:bookingId/refund/request` (`202 Accepted`).
+- **Response cancel (`200 OK`):** `booking.status = "CANCELED"` (giải phóng slot ngay). Nếu hủy **trước mốc cutoff** và đã thanh toán → tạo `refund` (`reference_code: "REF-..."`):
+  - Với `PAYMENT_GATEWAY=STRIPE`: gọi `POST /v1/refunds`, trả `refund.status = "PENDING"` / `"PROCESSING"` và cập nhật `"VERIFIED"` khi có webhook `charge.refunded` / `refund.updated`.
+  - Với `PAYMENT_GATEWAY=SANDBOX`: `SandboxGateway.CreateRefund` tự hoàn tất và trả `refund.status = "VERIFIED"`.
+  - Nếu hủy **sau mốc cutoff** (< 2 giờ) → `refund` không được tạo (`null` / omitted).
+- Với ca `PAID_UNCONFIRMED`: gọi `POST /api/v1/bookings/:bookingId/refund/request` → **`202 Accepted`** (cùng cấu trúc `booking` + `refund`).
 
 ### 10.10. `GET /api/v1/bookings/:bookingId/refund?poll=true` (`s58`)
-- Trả tiến độ hoàn tiền (`PENDING` → `PROCESSING` → `VERIFIED` / `FAILED`). Khi `PAYMENT_GATEWAY=SANDBOX` và truyền `?poll=true`, server mô phỏng tiến 1 bước trạng thái để FE kiểm thử UI `s58`.
+- Trả tiến độ hoàn tiền (`PENDING` → `PROCESSING` → `VERIFIED` / `FAILED`). Dùng khi FE polling sau hủy hoặc yêu cầu hoàn tiền.
 
 ### 10.11. `POST /api/v1/payments/webhooks/stripe` *(Server-to-Server)*
-- Public endpoint, IP rate-limited, xác thực chữ ký `Stripe-Signature` HMAC-SHA256. Xử lý `payment_intent.succeeded`.
+- Public endpoint, IP rate-limited, xác thực chữ ký `Stripe-Signature` HMAC-SHA256 kèm **cửa sổ chống replay 5 phút**.
+- Xử lý idempotent:
+  - `payment_intent.succeeded` → xác nhận `CHARGE` sang `VERIFIED`, chuyển booking sang `CONFIRMED` (còn hạn giữ chỗ) hoặc `PAID_UNCONFIRMED` (trễ hạn).
+  - `charge.refunded` / `refund.updated` (`succeeded`) → đánh dấu `REFUND` sang `VERIFIED`.
+
+### 10.12. Bảng mã lỗi Flow 14 & 15
+| HTTP | `error.code` | Ý nghĩa & Hành động gợi ý cho FE |
+| :--- | :--- | :--- |
+| `401` | `AUTH_REQUIRED` | Chưa đăng nhập / JWT hết hạn. |
+| `401` | `INVALID_SIGNATURE` | *(Webhook)* Sai chữ ký `Stripe-Signature` hoặc quá hạn 5 phút. |
+| `403` | `ACCESS_DENIED` | Không có quyền xem/thao tác trên booking hoặc profile. |
+| `404` | `RESOURCE_NOT_FOUND` | Không tìm thấy bác sĩ, booking hoặc giao dịch hoàn tiền. |
+| `409` | `SLOT_UNAVAILABLE` | Khung giờ đã được giữ/đặt → tải lại `GET /doctors/:id/slots`. |
+| `409` | `HOLD_EXPIRED` | Phiên giữ chỗ 5 phút đã hết hạn trước khi checkout → đặt lại slot. |
+| `409` | `VERSION_CONFLICT` | `expected_version` cũ → refresh `GET /bookings/:id`. |
+| `409` | `RESOURCE_STATE_CONFLICT` | Trạng thái booking không cho phép (vd đổi lịch sau cutoff). |
+| `409` | `OPERATION_KEY_REUSED` | Tái sử dụng `Idempotency-Key` với payload khác. |
+| `422` | `VALIDATION_FAILED` | Slot lệch lịch bác sĩ, đổi trùng slot cũ, thiếu `confirm_patient` hoặc sai định dạng field. |
+| `503` | `GATEWAY_UNCONFIGURED` | Thiếu `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` khi bật `PAYMENT_GATEWAY=STRIPE`. |
