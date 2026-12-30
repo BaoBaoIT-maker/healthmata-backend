@@ -1,0 +1,220 @@
+{
+  "info": {
+    "name": "HealMata - Flow 14 & 15 (Doctors, Booking, Reschedule, Cancel & Refund)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://healthmata-api.onrender.com/api/v1" },
+    { "key": "accessToken", "value": "" },
+    { "key": "profileId", "value": "" },
+    { "key": "doctorId", "value": "d0000000-0000-4000-8000-000000000001" },
+    { "key": "slot1", "value": "" },
+    { "key": "slot2", "value": "" },
+    { "key": "bookingId", "value": "" },
+    { "key": "bookingVersion", "value": "1" },
+    { "key": "lateBookingId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "14.01 List Doctors (s49)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const items = pm.response.json().data.items;",
+        "pm.test('Has doctors', () => pm.expect(items.length).to.be.above(0));",
+        "pm.collectionVariables.set('doctorId', items[0].doctor_id);"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/doctors?locale=vi"
+      }
+    },
+    {
+      "name": "14.02 Get Doctor Detail (s50)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/doctors/{{doctorId}}?locale=vi"
+      }
+    },
+    {
+      "name": "14.03 Get Doctor Slots Tomorrow (s51)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const avail = pm.response.json().data.slots.filter(s => s.available);",
+        "pm.test('Has >= 2 available slots', () => pm.expect(avail.length).to.be.above(1));",
+        "pm.collectionVariables.set('slot1', avail[0].slot_start_at);",
+        "pm.collectionVariables.set('slot2', avail[1].slot_start_at);"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/doctors/{{doctorId}}/slots?date=2027-01-15"
+      }
+    },
+    {
+      "name": "14.04 Create Hold (s51 -> s52)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('201 Created', () => pm.response.to.have.status(201));",
+        "const b = pm.response.json().data.booking;",
+        "pm.test('Status HELD', () => pm.expect(b.status).to.eql('HELD'));",
+        "pm.collectionVariables.set('bookingId', b.booking_id);",
+        "pm.collectionVariables.set('bookingVersion', String(b.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-hold-{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"doctor_id\":\"{{doctorId}}\",\"patient_profile_id\":\"{{profileId}}\",\"slot_start_at\":\"{{slot1}}\",\"reason\":\"General health consultation\",\"confirm_patient\":true}" },
+        "url": "{{baseUrl}}/bookings/holds"
+      }
+    },
+    {
+      "name": "14.05 Negative - Double Booking Blocked (409)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('409 SLOT_UNAVAILABLE', () => {",
+        "  pm.response.to.have.status(409);",
+        "  pm.expect(pm.response.json().error.code).to.eql('SLOT_UNAVAILABLE');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"doctor_id\":\"{{doctorId}}\",\"patient_profile_id\":\"{{profileId}}\",\"slot_start_at\":\"{{slot1}}\",\"reason\":\"Duplicate slot\",\"confirm_patient\":true}" },
+        "url": "{{baseUrl}}/bookings/holds"
+      }
+    },
+    {
+      "name": "14.06 Create Checkout (s53)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Has reference_code', () => pm.expect(pm.response.json().data.reference_code).to.be.a('string'));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/checkout"
+      }
+    },
+    {
+      "name": "14.07 Sandbox Pay Confirmed (s54)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('CONFIRMED & VERIFIED', () => {",
+        "  pm.expect(d.booking.status).to.eql('CONFIRMED');",
+        "  pm.expect(d.payment_status).to.eql('VERIFIED');",
+        "});",
+        "pm.collectionVariables.set('bookingVersion', String(d.booking.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"outcome\":\"CONFIRMED\"}" },
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/sandbox/pay"
+      }
+    },
+    {
+      "name": "15.01 List Bookings (s55)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Has bookings', () => pm.expect(pm.response.json().data.items.length).to.be.above(0));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/bookings"
+      }
+    },
+    {
+      "name": "15.02 Change Preview (s57)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Eligible for reschedule & refund', () => {",
+        "  pm.expect(d.can_reschedule).to.eql(true);",
+        "  pm.expect(d.eligible_for_full_refund).to.eql(true);",
+        "});"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/change-preview"
+      }
+    },
+    {
+      "name": "15.03 Reschedule Atomically (s52-change)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.collectionVariables.set('bookingVersion', String(pm.response.json().data.booking.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-rs-{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"new_slot_start_at\":\"{{slot2}}\",\"expected_version\":{{bookingVersion}}}" },
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/reschedule"
+      }
+    },
+    {
+      "name": "15.04 Cancel Booking & Create Refund (POP18 -> s58)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('CANCELED with PENDING refund', () => {",
+        "  pm.expect(d.booking.status).to.eql('CANCELED');",
+        "  pm.expect(d.refund.status).to.eql('PENDING');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-cx-{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"reason\":\"Need to change plans\",\"expected_version\":{{bookingVersion}}}" },
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/cancel"
+      }
+    },
+    {
+      "name": "15.05 Poll Refund -> PROCESSING (s58)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status PROCESSING', () => pm.expect(pm.response.json().data.status).to.eql('PROCESSING'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/refund?poll=true"
+      }
+    },
+    {
+      "name": "15.06 Poll Refund -> VERIFIED (s58)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status VERIFIED', () => pm.expect(pm.response.json().data.status).to.eql('VERIFIED'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/refund?poll=true"
+      }
+    }
+  ]
+}

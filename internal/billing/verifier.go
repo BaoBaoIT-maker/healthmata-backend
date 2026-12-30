@@ -8,11 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"healthmata/internal/config"
+	"healthmata/pkg/stripeutil"
 )
 
 // VerifyInput carries purchase verification arguments sent to a channel adapter.
@@ -351,4 +354,284 @@ func (g *GooglePlayVerifier) VerifyRestore(context.Context, VerifyInput) (*Verif
 
 func (g *GooglePlayVerifier) ParseWebhook(context.Context, http.Header, []byte) (*ChannelEvent, error) {
 	return nil, ErrChannelNotConfigured
+}
+
+// StripeBillingVerifier adapts Stripe PaymentIntents / Subscriptions (Credit/Debit Card) to BillingVerifier
+// using stdlib net/http and shared Stripe-Signature HMAC-SHA256 verification (zero new dependencies).
+type StripeBillingVerifier struct {
+	secretKey     string
+	webhookSecret string
+	baseURL       string
+	httpClient    *http.Client
+	nowFn         func() time.Time
+}
+
+// NewStripeBillingVerifier constructs the Stripe adapter from shared PaymentConfig.
+func NewStripeBillingVerifier(cfg config.PaymentConfig) *StripeBillingVerifier {
+	base := strings.TrimRight(strings.TrimSpace(cfg.StripeAPIBaseURL), "/")
+	if base == "" {
+		base = config.DefaultStripeAPIBaseURL
+	}
+	return &StripeBillingVerifier{
+		secretKey:     strings.TrimSpace(cfg.StripeSecretKey),
+		webhookSecret: strings.TrimSpace(cfg.StripeWebhookSecret),
+		baseURL:       base,
+		httpClient:    &http.Client{Timeout: config.ConsultationStripeTimeout},
+		nowFn:         func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *StripeBillingVerifier) Channel() string { return ChannelStripe }
+
+func (s *StripeBillingVerifier) fetchStripePaymentIntent(ctx context.Context, intentID string) (id string, status string, created int64, meta map[string]string, err error) {
+	endpoint := s.baseURL + "/v1/payment_intents/" + url.PathEscape(intentID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", "", 0, nil, err
+	}
+	req.SetBasicAuth(s.secretKey, "")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", "", 0, nil, fmt.Errorf("stripe verify payment_intent: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", "", 0, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", 0, nil, fmt.Errorf("%w: stripe returned status %d", ErrInvalidReceipt, resp.StatusCode)
+	}
+	var parsed struct {
+		ID       string            `json:"id"`
+		Status   string            `json:"status"`
+		Created  int64             `json:"created"`
+		Metadata map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed.ID == "" {
+		return "", "", 0, nil, ErrInvalidReceipt
+	}
+	return parsed.ID, parsed.Status, parsed.Created, parsed.Metadata, nil
+}
+
+func (s *StripeBillingVerifier) VerifyPurchase(ctx context.Context, in VerifyInput) (*VerifiedPurchase, error) {
+	if s.secretKey == "" {
+		return nil, ErrChannelNotConfigured
+	}
+	ref := strings.TrimSpace(in.Receipt)
+	if ref == "" {
+		ref = strings.TrimSpace(in.ExternalTxID)
+	}
+	if ref == "" {
+		return nil, fmt.Errorf("%w: stripe payment_intent id is required", ErrInvalidReceipt)
+	}
+	if strings.HasPrefix(ref, "sub_") {
+		return s.verifySubscription(ctx, ref, in)
+	}
+	if !strings.HasPrefix(ref, "pi_") {
+		return nil, fmt.Errorf("%w: unsupported stripe receipt reference", ErrInvalidReceipt)
+	}
+
+	piID, status, created, meta, err := s.fetchStripePaymentIntent(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if status != "succeeded" {
+		return nil, fmt.Errorf("%w: payment_intent status is %s", ErrInvalidReceipt, status)
+	}
+
+	offerCode := strings.TrimSpace(meta["offer_code"])
+	if offerCode == "" {
+		offerCode = strings.TrimSpace(in.OfferCode)
+	}
+	extSubID := strings.TrimSpace(in.ExternalSubscriptionID)
+	if extSubID == "" {
+		extSubID = strings.TrimSpace(meta["subscription_id"])
+	}
+	if extSubID == "" {
+		extSubID = piID
+	}
+	occurredAt := s.nowFn()
+	if created > 0 {
+		occurredAt = time.Unix(created, 0).UTC()
+	}
+	return &VerifiedPurchase{
+		Channel:                ChannelStripe,
+		OfferCode:              offerCode,
+		ExternalSubscriptionID: extSubID,
+		ExternalTxID:           piID,
+		IsSandbox:              false,
+		Status:                 StatusActive,
+		AutoRenew:              false,
+		PeriodStart:            occurredAt,
+		PeriodEnd:              occurredAt.Add(periodDuration(in.BillingPeriod)),
+		OccurredAt:             occurredAt,
+		ReceiptHash:            sha256Hex([]byte(ref)),
+	}, nil
+}
+
+func (s *StripeBillingVerifier) verifySubscription(ctx context.Context, subID string, in VerifyInput) (*VerifiedPurchase, error) {
+	endpoint := s.baseURL + "/v1/subscriptions/" + url.PathEscape(subID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(s.secretKey, "")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("stripe verify subscription: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%w: stripe returned status %d", ErrInvalidReceipt, resp.StatusCode)
+	}
+	var parsed struct {
+		ID                 string            `json:"id"`
+		Status             string            `json:"status"`
+		CancelAtPeriodEnd  bool              `json:"cancel_at_period_end"`
+		CurrentPeriodStart int64             `json:"current_period_start"`
+		CurrentPeriodEnd   int64             `json:"current_period_end"`
+		LatestInvoice      string            `json:"latest_invoice"`
+		Metadata           map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed.ID == "" {
+		return nil, ErrInvalidReceipt
+	}
+	if parsed.Status != "active" && parsed.Status != "trialing" {
+		return nil, fmt.Errorf("%w: subscription status is %s", ErrInvalidReceipt, parsed.Status)
+	}
+	offerCode := strings.TrimSpace(parsed.Metadata["offer_code"])
+	if offerCode == "" {
+		offerCode = strings.TrimSpace(in.OfferCode)
+	}
+	extTxID := strings.TrimSpace(in.ExternalTxID)
+	if extTxID == "" {
+		extTxID = parsed.LatestInvoice
+	}
+	if extTxID == "" {
+		extTxID = parsed.ID
+	}
+	start := s.nowFn()
+	if parsed.CurrentPeriodStart > 0 {
+		start = time.Unix(parsed.CurrentPeriodStart, 0).UTC()
+	}
+	end := start.Add(periodDuration(in.BillingPeriod))
+	if parsed.CurrentPeriodEnd > 0 {
+		end = time.Unix(parsed.CurrentPeriodEnd, 0).UTC()
+	}
+	return &VerifiedPurchase{
+		Channel:                ChannelStripe,
+		OfferCode:              offerCode,
+		ExternalSubscriptionID: parsed.ID,
+		ExternalTxID:           extTxID,
+		IsSandbox:              false,
+		Status:                 StatusActive,
+		AutoRenew:              !parsed.CancelAtPeriodEnd,
+		PeriodStart:            start,
+		PeriodEnd:              end,
+		OccurredAt:             start,
+		ReceiptHash:            sha256Hex([]byte(subID)),
+	}, nil
+}
+
+func (s *StripeBillingVerifier) VerifyRestore(ctx context.Context, in VerifyInput) (*VerifiedPurchase, error) {
+	return s.VerifyPurchase(ctx, in)
+}
+
+func (s *StripeBillingVerifier) ParseWebhook(_ context.Context, headers http.Header, body []byte) (*ChannelEvent, error) {
+	if s.webhookSecret == "" {
+		return nil, ErrChannelNotConfigured
+	}
+	if err := stripeutil.VerifySignature(body, headers.Get("Stripe-Signature"), s.webhookSecret, s.nowFn(), stripeutil.DefaultWebhookTolerance); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidReceipt, err)
+	}
+	var raw struct {
+		ID      string `json:"id"`
+		Type    string `json:"type"`
+		Created int64  `json:"created"`
+		Data    struct {
+			Object struct {
+				ID            string            `json:"id"`
+				Subscription  string            `json:"subscription"`
+				PaymentIntent string            `json:"payment_intent"`
+				PeriodStart   int64             `json:"period_start"`
+				PeriodEnd     int64             `json:"period_end"`
+				Metadata      map[string]string `json:"metadata"`
+			} `json:"object"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("%w: invalid stripe webhook JSON", ErrValidationFailed)
+	}
+	obj := raw.Data.Object
+	occurredAt := s.nowFn()
+	if raw.Created > 0 {
+		occurredAt = time.Unix(raw.Created, 0).UTC()
+	}
+	extSubID := strings.TrimSpace(obj.Subscription)
+	if extSubID == "" {
+		extSubID = strings.TrimSpace(obj.Metadata["subscription_id"])
+	}
+	if extSubID == "" {
+		extSubID = strings.TrimSpace(obj.PaymentIntent)
+	}
+	if extSubID == "" {
+		extSubID = strings.TrimSpace(obj.ID)
+	}
+	extTxID := strings.TrimSpace(raw.ID)
+	if extTxID == "" {
+		extTxID = strings.TrimSpace(obj.ID)
+	}
+	ev := &ChannelEvent{
+		Channel:                ChannelStripe,
+		OfferCode:              strings.TrimSpace(obj.Metadata["offer_code"]),
+		ExternalSubscriptionID: extSubID,
+		ExternalTxID:           extTxID,
+		OccurredAt:             occurredAt,
+	}
+	if obj.PeriodStart > 0 {
+		ps := time.Unix(obj.PeriodStart, 0).UTC()
+		ev.PeriodStart = &ps
+	}
+	if obj.PeriodEnd > 0 {
+		pe := time.Unix(obj.PeriodEnd, 0).UTC()
+		ev.PeriodEnd = &pe
+	}
+	switch raw.Type {
+	case "payment_intent.succeeded":
+		f := false
+		ev.TxType = TxPurchase
+		ev.AutoRenew = &f
+		ev.TargetSubStatus = StatusActive
+		ev.TxStatus = TxStatusVerified
+	case "invoice.paid":
+		t := true
+		ev.TxType = TxRenewal
+		ev.AutoRenew = &t
+		ev.TargetSubStatus = StatusActive
+		ev.TxStatus = TxStatusVerified
+	case "charge.refunded":
+		f := false
+		ev.TxType = TxRefund
+		ev.AutoRenew = &f
+		ev.TargetSubStatus = StatusRefunded
+		ev.TxStatus = TxStatusRefunded
+	case "customer.subscription.deleted":
+		f := false
+		ev.TxType = TxRevoke
+		ev.AutoRenew = &f
+		ev.TargetSubStatus = StatusExpired
+		ev.TxStatus = TxStatusRevoked
+	default:
+		return nil, fmt.Errorf("%w: unsupported stripe event %s", ErrValidationFailed, raw.Type)
+	}
+	return ev, nil
 }

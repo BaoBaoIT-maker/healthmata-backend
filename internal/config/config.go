@@ -40,6 +40,15 @@ const (
 	EnvBillingGoogleServiceAccount   = "BILLING_GOOGLE_SERVICE_ACCOUNT"
 	EnvBillingGooglePackageName      = "BILLING_GOOGLE_PACKAGE_NAME"
 
+	EnvPaymentGateway      = "PAYMENT_GATEWAY"
+	EnvStripeSecretKey     = "STRIPE_SECRET_KEY"
+	EnvStripeWebhookSecret = "STRIPE_WEBHOOK_SECRET"
+	EnvStripeAPIBaseURL    = "STRIPE_API_BASE_URL"
+
+	DefaultPaymentGateway   = "SANDBOX"
+	PaymentGatewayStripe    = "STRIPE"
+	DefaultStripeAPIBaseURL = "https://api.stripe.com"
+
 	DefaultPort          = "8080"
 	DefaultAPIPrefix     = "/api/v1"
 	DefaultJWTAccessExp  = 15 * time.Minute
@@ -153,6 +162,26 @@ const (
 
 	RateLimitBillingWebhookRequests = 60
 	RateLimitBillingWebhookWindow   = 1 * time.Minute
+
+	RateLimitConsultationReadRequests  = 60
+	RateLimitConsultationReadWindow    = 1 * time.Minute
+	RateLimitConsultationWriteRequests = 15
+	RateLimitConsultationWriteWindow   = 1 * time.Minute
+	RateLimitPaymentWebhookRequests    = 60
+	RateLimitPaymentWebhookWindow      = 1 * time.Minute
+
+	// Flow 14 & 15 consultation booking bounds
+	ConsultationHoldDuration           = 5 * time.Minute
+	ConsultationDefaultCancelCutoffHrs = 2
+	ConsultationMaxReasonRunes         = 500
+	ConsultationMaxCancelReasonRunes   = 255
+	ConsultationListDefaultLimit       = 20
+	ConsultationListMaxLimit           = 100
+	ConsultationStripeTimeout          = 10 * time.Second
+	ConsultationMaxBookingDaysAhead    = 90
+	ConsultationBookingCodePrefix      = "HM-"
+	ConsultationPaymentRefPrefix       = "PAY-"
+	ConsultationRefundRefPrefix        = "REF-"
 
 	// Flow 13 billing bounds and canonical feature codes
 	BillingOfferCacheTTL            = 60 * time.Second
@@ -324,6 +353,9 @@ type SecurityPolicy struct {
 	BillingRead         RateLimitRule
 	BillingWrite        RateLimitRule
 	BillingWebhook      RateLimitRule
+	ConsultationRead    RateLimitRule
+	ConsultationWrite   RateLimitRule
+	PaymentWebhook      RateLimitRule
 }
 
 // DefaultSecurityPolicy returns the canonical code-defined security configuration for HealMata.
@@ -365,6 +397,9 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		BillingRead:         RateLimitRule{MaxRequests: RateLimitBillingReadRequests, Window: RateLimitBillingReadWindow},
 		BillingWrite:        RateLimitRule{MaxRequests: RateLimitBillingWriteRequests, Window: RateLimitBillingWriteWindow},
 		BillingWebhook:      RateLimitRule{MaxRequests: RateLimitBillingWebhookRequests, Window: RateLimitBillingWebhookWindow},
+		ConsultationRead:    RateLimitRule{MaxRequests: RateLimitConsultationReadRequests, Window: RateLimitConsultationReadWindow},
+		ConsultationWrite:   RateLimitRule{MaxRequests: RateLimitConsultationWriteRequests, Window: RateLimitConsultationWriteWindow},
+		PaymentWebhook:      RateLimitRule{MaxRequests: RateLimitPaymentWebhookRequests, Window: RateLimitPaymentWebhookWindow},
 	}
 }
 
@@ -400,7 +435,15 @@ type BillingConfig struct {
 	GooglePackageName      string
 }
 
-// Config holds server, API, database, OAuth, mail, AI, and billing configuration loaded from environment variables.
+// PaymentConfig holds unified Stripe / Sandbox payment settings for Flows 13, 14, and 15.
+type PaymentConfig struct {
+	Gateway             string
+	StripeSecretKey     string
+	StripeWebhookSecret string
+	StripeAPIBaseURL    string
+}
+
+// Config holds server, API, database, OAuth, mail, AI, billing, and payment configuration loaded from environment variables.
 type Config struct {
 	Port             string
 	APIPrefix        string
@@ -412,6 +455,7 @@ type Config struct {
 	Mail             MailConfig
 	Gemini           GeminiConfig
 	Billing          BillingConfig
+	Payment          PaymentConfig
 }
 
 // Load populates environment variables from .env (if present) and returns Config.
@@ -472,6 +516,15 @@ func Load() Config {
 		geminiBaseURL = DefaultGeminiBaseURL
 	}
 
+	payGateway := strings.ToUpper(strings.TrimSpace(os.Getenv(EnvPaymentGateway)))
+	if payGateway == "" {
+		payGateway = DefaultPaymentGateway
+	}
+	stripeBaseURL := strings.TrimSpace(os.Getenv(EnvStripeAPIBaseURL))
+	if stripeBaseURL == "" {
+		stripeBaseURL = DefaultStripeAPIBaseURL
+	}
+
 	return Config{
 		Port:             port,
 		APIPrefix:        apiPrefix,
@@ -505,6 +558,12 @@ func Load() Config {
 			ApplePrivateKey:        strings.TrimSpace(os.Getenv(EnvBillingApplePrivateKey)),
 			GoogleServiceAccount:   strings.TrimSpace(os.Getenv(EnvBillingGoogleServiceAccount)),
 			GooglePackageName:      strings.TrimSpace(os.Getenv(EnvBillingGooglePackageName)),
+		},
+		Payment: PaymentConfig{
+			Gateway:             payGateway,
+			StripeSecretKey:     strings.TrimSpace(os.Getenv(EnvStripeSecretKey)),
+			StripeWebhookSecret: strings.TrimSpace(os.Getenv(EnvStripeWebhookSecret)),
+			StripeAPIBaseURL:    stripeBaseURL,
 		},
 	}
 }

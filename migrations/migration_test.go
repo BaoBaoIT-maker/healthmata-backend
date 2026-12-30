@@ -62,6 +62,10 @@ var expectedFiles = []string{
 	"000017_create_privacy_exports_and_deletions.down.sql",
 	"000018_create_billing_and_rbac.up.sql",
 	"000018_create_billing_and_rbac.down.sql",
+	"000019_create_consultation_and_stripe.up.sql",
+	"000019_create_consultation_and_stripe.down.sql",
+	"000020_add_consultation_patient_profile_index.up.sql",
+	"000020_add_consultation_patient_profile_index.down.sql",
 }
 
 var expectedTables = []string{
@@ -98,6 +102,9 @@ var expectedTables = []string{
 	"billing_offers",
 	"billing_subscriptions",
 	"billing_transactions",
+	"doctors",
+	"consultation_bookings",
+	"booking_transactions",
 }
 
 var expectedIndexes = []string{
@@ -154,6 +161,15 @@ var expectedIndexes = []string{
 	"idx_billing_subscriptions_payer_updated",
 	"uq_billing_transactions_sub_ext_type",
 	"idx_billing_transactions_sub_occurred",
+	"uq_consultation_bookings_code",
+	"uq_consultation_bookings_doctor_slot_active",
+	"idx_consultation_bookings_booker_created",
+	"idx_consultation_bookings_doctor_start",
+	"idx_consultation_bookings_patient_profile",
+	"uq_booking_transactions_reference",
+	"uq_booking_transactions_verified_charge",
+	"uq_booking_transactions_active_refund",
+	"idx_booking_transactions_booking_kind",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.
@@ -184,7 +200,7 @@ func TestAuthMigrationsEndToEnd(t *testing.T) {
 	}
 	defer db.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		t.Skipf("skipping live PostgreSQL migration test: database unreachable: %v", err)

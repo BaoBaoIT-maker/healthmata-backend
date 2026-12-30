@@ -55,6 +55,7 @@ func InitModule(router gin.IRouter, db *sql.DB, cfg config.Config, authMW gin.Ha
 
 	var sandbox *SandboxSimulatorVerifier
 	adapters := []BillingVerifier{
+		NewStripeBillingVerifier(cfg.Payment),
 		NewAppleAppStoreVerifier(cfg.Billing),
 		NewGooglePlayVerifier(cfg.Billing),
 	}

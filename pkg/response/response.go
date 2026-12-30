@@ -61,6 +61,13 @@ var knownValidationFields = []string{
 	"target_status",
 	"beneficiary_profile_id",
 	"template",
+	"doctor_id",
+	"patient_profile_id",
+	"slot_start_at",
+	"new_slot_start_at",
+	"confirm_patient",
+	"booking_id",
+	"outcome",
 }
 
 // ExtractValidationFields scans a validation error message for canonical API field names

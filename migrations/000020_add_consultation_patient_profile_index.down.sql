@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_consultation_bookings_patient_profile;

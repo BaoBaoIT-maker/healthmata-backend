@@ -18,6 +18,7 @@ import (
 	"healthmata/internal/billing"
 	"healthmata/internal/caretask"
 	"healthmata/internal/config"
+	"healthmata/internal/consultation"
 	"healthmata/internal/family"
 	"healthmata/internal/health"
 	"healthmata/internal/medication"
@@ -89,7 +90,8 @@ func main() {
 			invalidateStatus = statusCache.Invalidate
 		}
 		billingSvc := billing.InitModule(apiGroup, db, cfg, authMW, profileAuthz)
-		privacyWorker = privacy.InitModule(apiGroup, db, authMW, profileAuthz, invalidateStatus, caretask.OnAccountLockedTx, billing.OnAccountLockedTx)
+		consultation.InitModule(apiGroup, db, cfg, authMW, profileAuthz)
+		privacyWorker = privacy.InitModule(apiGroup, db, authMW, profileAuthz, invalidateStatus, caretask.OnAccountLockedTx, billing.OnAccountLockedTx, consultation.OnAccountLockedTx)
 		medication.InitModule(apiGroup, db, authMW, profileAuthz)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
 		reportGeminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, config.GeminiReportTimeout)

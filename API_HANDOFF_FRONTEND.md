@@ -2996,3 +2996,106 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 | `409` | `OPERATION_KEY_REUSED` | Tái sử dụng `Idempotency-Key` với payload khác. |
 | `422` | `VALIDATION_FAILED` | Thiếu hoặc sai định dạng field (kèm `error.fields`). |
 | `503` | `CHANNEL_NOT_CONFIGURED` | Kênh `APPLE_APP_STORE` / `GOOGLE_PLAY` chưa cấu hình key hoặc `SANDBOX_SIMULATOR` đang tắt trên Production. |
+
+
+---
+
+## Phần 10: Flow 14 & Flow 15 — Chọn bác sĩ, Đặt lịch, Đổi/Hủy & Hoàn tiền (`s49` → `s58`)
+
+> **Nguyên tắc bắt buộc (`HM-FLOW-14` & `HM-FLOW-15`):**
+> - **Hold ≠ Confirmed, Paid ≠ Confirmed.** `hold_expires_at` (5 phút) và `cancel_cutoff_hours` (2 giờ) tính theo **giờ server**.
+> - **Cổng thanh toán quốc tế thống nhất:** **Stripe (Credit/Debit Card)** điều khiển bằng `PAYMENT_GATEWAY=STRIPE` (khi go-live điền `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`). Khi dev/staging đặt `PAYMENT_GATEWAY=SANDBOX` (mặc định) để test toàn bộ luồng mà không cần key ngoài.
+> - **Không có rating giả** trên danh mục bác sĩ (`doctors`).
+
+### 10.1. `GET /api/v1/doctors?q=...&locale=vi` (`s49`)
+- **Auth:** `Authorization: Bearer <access_token>`
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "doctor_id": "d0000000-0000-4000-8000-000000000001",
+        "full_name": "BS. Cindy Hoa",
+        "specialty": "Nội tổng quát",
+        "bio": "Hỗ trợ trao đổi về các vấn đề sức khỏe thông thường và hướng dẫn chăm sóc phù hợp trong phạm vi chuyên môn.",
+        "experience_years": 15,
+        "languages": ["vi", "en"],
+        "timezone": "Asia/Ho_Chi_Minh",
+        "slot_duration_minutes": 30,
+        "consultation_fee_minor": 240000,
+        "currency": "VND",
+        "status": "ACTIVE"
+      }
+    ]
+  },
+  "message": "SUCCESS"
+}
+```
+
+### 10.2. `GET /api/v1/doctors/:doctorId?locale=vi` (`s50`) & `GET /api/v1/doctors/:doctorId/slots?date=YYYY-MM-DD` (`s51`)
+- **Response `slots` (`200 OK`):**
+```json
+{
+  "success": true,
+  "data": {
+    "doctor_id": "d0000000-0000-4000-8000-000000000001",
+    "date": "2026-12-31",
+    "timezone": "Asia/Ho_Chi_Minh",
+    "slot_duration_minutes": 30,
+    "slots": [
+      { "local_time": "09:00", "slot_start_at": "2026-12-31T02:00:00Z", "slot_end_at": "2026-12-31T02:30:00Z", "available": true },
+      { "local_time": "14:30", "slot_start_at": "2026-12-31T07:30:00Z", "slot_end_at": "2026-12-31T08:00:00Z", "available": false }
+    ],
+    "server_time": "2026-12-30T07:00:00Z"
+  },
+  "message": "SUCCESS"
+}
+```
+
+### 10.3. `POST /api/v1/bookings/holds` (`s51` → `s52`)
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <unique-key>`
+- **Request:**
+```json
+{
+  "doctor_id": "d0000000-0000-4000-8000-000000000001",
+  "patient_profile_id": "<profile-uuid>",
+  "slot_start_at": "2026-12-31T02:00:00Z",
+  "reason": "Trao đổi lịch chăm sóc sức khỏe hằng ngày",
+  "confirm_patient": true
+}
+```
+- **Response `201 Created`:** trả `operation_id` và `booking` (`status: "HELD"`, `payment_status: "UNPAID"`, `hold_expires_at`, `quote_amount_minor: 240000`, `cancel_cutoff_hours: 2`, `version: 1`). Nếu slot đã bị giữ/đặt → `409 SLOT_UNAVAILABLE`.
+
+### 10.4. `POST /api/v1/bookings/:bookingId/checkout` (`s52` → `s53`)
+- **Response `200 OK`:**
+  - Khi `PAYMENT_GATEWAY=STRIPE`: `{ "action_type": "STRIPE_PAYMENT_SHEET", "reference_code": "PAY-...", "client_secret": "pi_..._secret_...", "amount_minor": 240000, "currency": "VND", "hold_expires_at": "..." }`.
+  - Khi `PAYMENT_GATEWAY=SANDBOX`: `{ "action_type": "SANDBOX", "reference_code": "PAY-...", "amount_minor": 240000, "currency": "VND", "hold_expires_at": "..." }`.
+
+### 10.5. `POST /api/v1/bookings/:bookingId/sandbox/pay` *(chỉ bật khi `PAYMENT_GATEWAY=SANDBOX`)*
+- **Request:** `{ "outcome": "CONFIRMED" }` hoặc `{ "outcome": "LATE_AFTER_EXPIRY" }`.
+- **Response `200 OK`:**
+  - `CONFIRMED`: `booking.status = "CONFIRMED"`, `payment_status = "VERIFIED"`, `needs_refund = false`.
+  - `LATE_AFTER_EXPIRY`: `booking.status = "PAID_UNCONFIRMED"`, `payment_status = "VERIFIED"`, `needs_refund = true` (FE mở nút yêu cầu hoàn tiền sang `s58`).
+
+### 10.6. `GET /api/v1/bookings` (`s55`) & `GET /api/v1/bookings/:bookingId` (`s56`, `s54`)
+- Trả danh sách / chi tiết lịch kèm `status` và `payment_status` tách riêng, cộng `refund` nếu có.
+
+### 10.7. `GET /api/v1/bookings/:bookingId/change-preview` (`s57`)
+- **Response `200 OK`:** trả `can_reschedule`, `can_cancel`, `eligible_for_full_refund`, `estimated_refund_minor`, `cancel_cutoff_hours`, `version`, `server_time`.
+
+### 10.8. `POST /api/v1/bookings/:bookingId/reschedule` (`s52-change`)
+- **Request:** `{ "new_slot_start_at": "2026-12-31T07:30:00Z", "expected_version": 2 }`
+- **Response `200 OK`:** đổi lịch nguyên tử trong 1 transaction DB. Nếu slot mới đã đầy → `409 SLOT_UNAVAILABLE` và **lịch cũ giữ nguyên 100%**.
+
+### 10.9. `POST /api/v1/bookings/:bookingId/cancel` (`s57` + `POP18`) & `POST /api/v1/bookings/:bookingId/refund/request` (`s54` → `s58`)
+- **Request cancel:** `{ "reason": "Bận lịch đột xuất", "expected_version": 3 }`
+- **Response `200 OK`:** `booking.status = "CANCELED"` (giải phóng slot ngay) + `refund` (`status: "PENDING"`, `reference_code: "REF-..."`) nếu hủy trước mốc cutoff.
+- Với ca `PAID_UNCONFIRMED`: gọi `POST /api/v1/bookings/:bookingId/refund/request` (`202 Accepted`).
+
+### 10.10. `GET /api/v1/bookings/:bookingId/refund?poll=true` (`s58`)
+- Trả tiến độ hoàn tiền (`PENDING` → `PROCESSING` → `VERIFIED` / `FAILED`). Khi `PAYMENT_GATEWAY=SANDBOX` và truyền `?poll=true`, server mô phỏng tiến 1 bước trạng thái để FE kiểm thử UI `s58`.
+
+### 10.11. `POST /api/v1/payments/webhooks/stripe` *(Server-to-Server)*
+- Public endpoint, IP rate-limited, xác thực chữ ký `Stripe-Signature` HMAC-SHA256. Xử lý `payment_intent.succeeded`.

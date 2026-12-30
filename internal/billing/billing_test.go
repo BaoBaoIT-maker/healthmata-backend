@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"healthmata/internal/config"
 	"healthmata/pkg/authz"
 	"healthmata/pkg/id"
+	"healthmata/pkg/stripeutil"
 )
 
 type memOp struct {
@@ -483,5 +485,79 @@ func TestBilling_LifecycleBindingCancelExpiryRestoreAndWebhooks(t *testing.T) {
 		Receipt: overlapTok, ExternalSubscriptionID: "SUB-OVERLAP-2", ExternalTxID: "TX-OV-2",
 	}); !errors.Is(err, ErrResourceState) {
 		t.Fatalf("expected ErrResourceState on overlapping active subscription, got %v", err)
+	}
+}
+
+func TestStripeBillingVerifier_VerifyAndWebhook(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/payment_intents/pi_test_ok" && r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":      "pi_test_ok",
+				"status":  "succeeded",
+				"created": now.Unix(),
+				"metadata": map[string]string{
+					"offer_code":      "family_plus_monthly",
+					"subscription_id": "sub_ext_1",
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/v1/payment_intents/pi_test_pending" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "pi_test_pending",
+				"status": "requires_payment_method",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	v := NewStripeBillingVerifier(config.PaymentConfig{
+		Gateway:             config.PaymentGatewayStripe,
+		StripeSecretKey:     "sk_test_123",
+		StripeWebhookSecret: "whsec_test_123",
+		StripeAPIBaseURL:    srv.URL,
+	})
+	v.nowFn = func() time.Time { return now }
+
+	ctx := context.Background()
+	vp, err := v.VerifyPurchase(ctx, VerifyInput{
+		OfferCode:     "family_plus_monthly",
+		Receipt:       "pi_test_ok",
+		BillingPeriod: PeriodMonthly,
+		NowUTC:        now,
+	})
+	if err != nil || vp.Status != StatusActive || vp.ExternalTxID != "pi_test_ok" || vp.ExternalSubscriptionID != "sub_ext_1" {
+		t.Fatalf("expected active Stripe verified purchase, got %+v err=%v", vp, err)
+	}
+	if _, err := v.VerifyPurchase(ctx, VerifyInput{Receipt: "pi_test_pending"}); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatalf("expected ErrInvalidReceipt for non-succeeded payment_intent, got %v", err)
+	}
+
+	whBody, _ := json.Marshal(map[string]any{
+		"id":      "evt_1",
+		"type":    "charge.refunded",
+		"created": now.Unix(),
+		"data": map[string]any{
+			"object": map[string]any{
+				"id":             "ch_1",
+				"payment_intent": "pi_test_ok",
+				"metadata":       map[string]string{"offer_code": "family_plus_monthly"},
+			},
+		},
+	})
+	hdr := make(http.Header)
+	hdr.Set("Stripe-Signature", stripeutil.SignPayload(whBody, "whsec_test_123", now))
+	ev, err := v.ParseWebhook(ctx, hdr, whBody)
+	if err != nil || ev.TxType != TxRefund || ev.TargetSubStatus != StatusRefunded {
+		t.Fatalf("expected parsed charge.refunded event, got %+v err=%v", ev, err)
+	}
+
+	oldHdr := make(http.Header)
+	oldHdr.Set("Stripe-Signature", stripeutil.SignPayload(whBody, "whsec_test_123", now.Add(-10*time.Minute)))
+	if _, err := v.ParseWebhook(ctx, oldHdr, whBody); !errors.Is(err, ErrInvalidReceipt) {
+		t.Fatalf("expected replay-expired Stripe webhook rejected, got %v", err)
 	}
 }

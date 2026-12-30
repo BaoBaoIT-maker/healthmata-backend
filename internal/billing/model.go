@@ -6,6 +6,7 @@ import (
 )
 
 const (
+	ChannelStripe           = "STRIPE"
 	ChannelAppleAppStore    = "APPLE_APP_STORE"
 	ChannelGooglePlay       = "GOOGLE_PLAY"
 	ChannelSandboxSimulator = "SANDBOX_SIMULATOR"
@@ -146,7 +147,7 @@ func EffectiveStatus(sub *Subscription, nowUTC time.Time) (string, bool) {
 	return sub.Status, false
 }
 
-// IsValidChannel reports whether channel is one of the 3 supported billing channels.
+// IsValidChannel reports whether channel is one of the 4 supported billing channels.
 func IsValidChannel(channel string) bool {
-	return channel == ChannelAppleAppStore || channel == ChannelGooglePlay || channel == ChannelSandboxSimulator
+	return channel == ChannelStripe || channel == ChannelAppleAppStore || channel == ChannelGooglePlay || channel == ChannelSandboxSimulator
 }
