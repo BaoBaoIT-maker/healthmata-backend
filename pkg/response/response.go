@@ -51,6 +51,16 @@ var knownValidationFields = []string{
 	"confirm_phrase",
 	"tracking_code",
 	"tracking_token",
+	"offer_code",
+	"offer_version",
+	"channel",
+	"receipt",
+	"external_subscription_id",
+	"external_tx_id",
+	"subscription_id",
+	"target_status",
+	"beneficiary_profile_id",
+	"template",
 }
 
 // ExtractValidationFields scans a validation error message for canonical API field names

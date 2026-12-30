@@ -420,3 +420,55 @@ func TestReportHTTP_CreateAccepted202(t *testing.T) {
 		t.Fatalf("expected 202 Accepted for empty POST body, got %d: %s", emptyRec.Code, emptyRec.Body.String())
 	}
 }
+
+type stubEntitlement struct {
+	allow bool
+}
+
+func (s stubEntitlement) HasFeature(context.Context, string, string) (bool, error) {
+	return s.allow, nil
+}
+
+func TestReport_FamilyPlusTemplateEntitlementGate(t *testing.T) {
+	actorID := id.NewUUID()
+	profileID := id.NewUUID()
+	repo := newMemReportRepo()
+	healthRdr := &stubHealthReader{data: sampleHealthSnapshot(id.NewUUID())}
+	worker := NewBoundedWorker(repo, nil, NewTemplateFallbackGenerator(), NewOutputValidator(), "RULE", 2)
+
+	svcFree := NewService(repo, &stubAuthz{ownerID: actorID}, healthRdr, nil, nil, worker).(*serviceImpl)
+	svcFree.entitlement = stubEntitlement{allow: false}
+
+	// 1. STANDARD (or omitted) always succeeds even without Family Plus
+	if _, err := svcFree.CreateReport(context.Background(), actorID, profileID, "k-std", CreateReportRequest{PeriodDays: 30, Locale: "vi"}); err != nil {
+		t.Fatalf("expected STANDARD report free, got %v", err)
+	}
+
+	// 2. FAMILY_PLUS denied without entitlement -> 403 ENTITLEMENT_REQUIRED
+	if _, err := svcFree.CreateReport(context.Background(), actorID, profileID, "k-plus-deny", CreateReportRequest{PeriodDays: 30, Locale: "vi", Template: TemplateFamilyPlus}); err == nil {
+		t.Fatalf("expected ErrEntitlementRequired for FAMILY_PLUS without entitlement")
+	} else if code, status := FromError(err); code != ENTITLEMENT_REQUIRED || status != http.StatusForbidden {
+		t.Fatalf("expected 403 ENTITLEMENT_REQUIRED, got %d %s", status, code)
+	}
+
+	// 3. Invalid template -> 422 VALIDATION_FAILED
+	if _, err := svcFree.CreateReport(context.Background(), actorID, profileID, "k-bad-tmpl", CreateReportRequest{PeriodDays: 30, Locale: "vi", Template: "INVALID"}); err == nil {
+		t.Fatalf("expected ErrValidationFailed for invalid template")
+	}
+
+	// 4. FAMILY_PLUS succeeds with entitlement and records Template in snapshot
+	svcPlus := NewService(repo, &stubAuthz{ownerID: actorID}, healthRdr, nil, nil, worker).(*serviceImpl)
+	svcPlus.entitlement = stubEntitlement{allow: true}
+	acc, err := svcPlus.CreateReport(context.Background(), actorID, profileID, "k-plus-ok", CreateReportRequest{PeriodDays: 30, Locale: "vi", Template: TemplateFamilyPlus})
+	if err != nil {
+		t.Fatalf("expected FAMILY_PLUS report accepted with entitlement, got %v", err)
+	}
+	if got := repo.jobs[acc.ReportID].Snapshot.Template; got != TemplateFamilyPlus {
+		t.Fatalf("expected snapshot template FAMILY_PLUS, got %q", got)
+	}
+
+	// 5. Reusing Idempotency-Key with a different template -> 409 OPERATION_KEY_REUSED
+	if _, err := svcPlus.CreateReport(context.Background(), actorID, profileID, "k-plus-ok", CreateReportRequest{PeriodDays: 30, Locale: "vi", Template: TemplateStandard}); err == nil {
+		t.Fatalf("expected ErrOperationKeyReused when changing template with same Idempotency-Key")
+	}
+}

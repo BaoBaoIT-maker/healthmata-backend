@@ -1,0 +1,252 @@
+{
+  "info": {
+    "name": "HealMata - Flow 13 (Family Plus Billing & Restore)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://healthmata-api.onrender.com/api/v1" },
+    { "key": "accessToken", "value": "" },
+    { "key": "profileId", "value": "" },
+    { "key": "sbxReceipt", "value": "" },
+    { "key": "extSubId", "value": "" },
+    { "key": "extTxId", "value": "" },
+    { "key": "pendingReceipt", "value": "" },
+    { "key": "pendingSubId", "value": "" },
+    { "key": "pendingTxId", "value": "" },
+    { "key": "offerVersion", "value": "1" },
+    { "key": "subVersion", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "13.01 List Family Plus Offers (s35)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Catalog available', () => pm.expect(d.catalog_available).to.eql(true));",
+        "if (d.items && d.items.length) pm.collectionVariables.set('offerVersion', String(d.items[0].version));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/billing/offers?locale=vi"
+      }
+    },
+    {
+      "name": "13.02 Get Current Entitlement (s36)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Has server_time', () => pm.expect(pm.response.json().data.server_time).to.be.a('string'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/billing/entitlement"
+      }
+    },
+    {
+      "name": "13.03 Negative - Apple Unconfigured Returns 503",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('503 CHANNEL_NOT_CONFIGURED', () => {",
+        "  pm.response.to.have.status(503);",
+        "  pm.expect(pm.response.json().error.code).to.eql('CHANNEL_NOT_CONFIGURED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"beneficiary_profile_id\":\"{{profileId}}\",\"offer_code\":\"family_plus_monthly\",\"offer_version\":{{offerVersion}},\"channel\":\"APPLE_APP_STORE\",\"receipt\":\"fake\",\"external_subscription_id\":\"AP-1\",\"external_tx_id\":\"AP-TX-1\"}" },
+        "url": "{{baseUrl}}/billing/purchases/verify"
+      }
+    },
+    {
+      "name": "13.04 Negative - Stale Offer Version Returns 409",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('409 OFFER_CHANGED', () => {",
+        "  pm.response.to.have.status(409);",
+        "  pm.expect(pm.response.json().error.code).to.eql('OFFER_CHANGED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"beneficiary_profile_id\":\"{{profileId}}\",\"offer_code\":\"family_plus_monthly\",\"offer_version\":999,\"channel\":\"SANDBOX_SIMULATOR\",\"receipt\":\"fake\",\"external_subscription_id\":\"SUB-STALE\",\"external_tx_id\":\"TX-STALE\"}" },
+        "url": "{{baseUrl}}/billing/purchases/verify"
+      }
+    },
+    {
+      "name": "13.05 Negative - Tampered Receipt Returns 401 (TC 13-06)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('401 INVALID_RECEIPT', () => {",
+        "  pm.response.to.have.status(401);",
+        "  pm.expect(pm.response.json().error.code).to.eql('INVALID_RECEIPT');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"beneficiary_profile_id\":\"{{profileId}}\",\"offer_code\":\"family_plus_monthly\",\"offer_version\":{{offerVersion}},\"channel\":\"SANDBOX_SIMULATOR\",\"receipt\":\"tampered.signature\",\"external_subscription_id\":\"SUB-FAKE\",\"external_tx_id\":\"TX-FAKE\"}" },
+        "url": "{{baseUrl}}/billing/purchases/verify"
+      }
+    },
+    {
+      "name": "13.06 Sandbox Issue Pending Token (s35-checkout)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.collectionVariables.set('pendingReceipt', d.receipt);",
+        "pm.collectionVariables.set('pendingSubId', d.external_subscription_id);",
+        "pm.collectionVariables.set('pendingTxId', d.external_tx_id);"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"offer_code\":\"family_plus_monthly\",\"outcome\":\"PENDING\"}" },
+        "url": "{{baseUrl}}/billing/sandbox/checkout-token"
+      }
+    },
+    {
+      "name": "13.07 Verify Pending Purchase Returns 202 (s36)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('202 Accepted', () => pm.response.to.have.status(202));",
+        "const d = pm.response.json().data;",
+        "pm.test('Not active while pending', () => pm.expect(d.entitlement.has_active_plus).to.eql(false));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-bill-pend-{{pendingTxId}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"beneficiary_profile_id\":\"{{profileId}}\",\"offer_code\":\"family_plus_monthly\",\"offer_version\":{{offerVersion}},\"channel\":\"SANDBOX_SIMULATOR\",\"receipt\":\"{{pendingReceipt}}\",\"external_subscription_id\":\"{{pendingSubId}}\",\"external_tx_id\":\"{{pendingTxId}}\"}" },
+        "url": "{{baseUrl}}/billing/purchases/verify"
+      }
+    },
+    {
+      "name": "13.08 Sandbox Issue Verified Token (s35-checkout)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.collectionVariables.set('sbxReceipt', d.receipt);",
+        "pm.collectionVariables.set('extSubId', d.external_subscription_id);",
+        "pm.collectionVariables.set('extTxId', d.external_tx_id);"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"offer_code\":\"family_plus_monthly\",\"external_subscription_id\":\"{{pendingSubId}}\",\"outcome\":\"VERIFIED\"}" },
+        "url": "{{baseUrl}}/billing/sandbox/checkout-token"
+      }
+    },
+    {
+      "name": "13.09 Verify Purchase Activates Plus (s36)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Active Plus', () => pm.expect(d.entitlement.has_active_plus).to.eql(true));",
+        "pm.collectionVariables.set('subVersion', String(d.subscription.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-bill-verify-{{extTxId}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"beneficiary_profile_id\":\"{{profileId}}\",\"offer_code\":\"family_plus_monthly\",\"offer_version\":{{offerVersion}},\"channel\":\"SANDBOX_SIMULATOR\",\"receipt\":\"{{sbxReceipt}}\",\"external_subscription_id\":\"{{extSubId}}\",\"external_tx_id\":\"{{extTxId}}\"}" },
+        "url": "{{baseUrl}}/billing/purchases/verify"
+      }
+    },
+    {
+      "name": "13.10 Flow 12 - FAMILY_PLUS Report Allowed When Active",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('202 Accepted', () => pm.response.to.have.status(202));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-bill-rpt-{{extTxId}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"period_days\":7,\"locale\":\"vi\",\"template\":\"FAMILY_PLUS\",\"scope\":{\"health\":true,\"medication\":false}}" },
+        "url": "{{baseUrl}}/profiles/{{profileId}}/reports"
+      }
+    },
+    {
+      "name": "13.11 Cancel Auto-Renewal (s36 + cancelRenewal)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('CANCEL_SCHEDULED keeps access', () => {",
+        "  pm.expect(d.subscription.status).to.eql('CANCEL_SCHEDULED');",
+        "  pm.expect(d.entitlement.has_active_plus).to.eql(true);",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-bill-cancel-{{extSubId}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"expected_version\":{{subVersion}}}" },
+        "url": "{{baseUrl}}/billing/subscriptions/cancel-renewal"
+      }
+    },
+    {
+      "name": "13.12 Restore Purchase (s36-restore)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Result RESTORED', () => pm.expect(pm.response.json().data.result).to.eql('RESTORED'));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"beneficiary_profile_id\":\"{{profileId}}\",\"channel\":\"SANDBOX_SIMULATOR\",\"receipt\":\"{{sbxReceipt}}\",\"external_subscription_id\":\"{{extSubId}}\"}" },
+        "url": "{{baseUrl}}/billing/purchases/restore"
+      }
+    },
+    {
+      "name": "13.13 List Billing Transactions",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Has items', () => pm.expect(pm.response.json().data.items.length).to.be.above(0));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/billing/transactions?limit=20"
+      }
+    },
+    {
+      "name": "13.14 Negative - OPS06 RBAC Blocks Regular User (403)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('403 ACCESS_DENIED', () => pm.response.to.have.status(403));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/billing/ops/transactions?is_sandbox=true"
+      }
+    }
+  ]
+}

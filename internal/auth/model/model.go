@@ -10,6 +10,13 @@ const (
 	UserStatusDisabled UserStatus = "disabled"
 	UserStatusDeleted  UserStatus = "deleted"
 
+	RoleUser            = "USER"
+	RoleDoctor          = "DOCTOR"
+	RoleSupport         = "SUPPORT"
+	RoleFinance         = "FINANCE"
+	RoleFinanceReviewer = "FINANCE_REVIEWER"
+	RoleFinanceExecutor = "FINANCE_EXECUTOR"
+
 	OTPPurposeEmailVerify      = "email_verification"
 	OTPPurposePasswordRecovery = "password_recovery"
 )
@@ -22,6 +29,7 @@ type User struct {
 	Phone               *string    `json:"phone,omitempty" db:"phone"`
 	PasswordHash        *string    `json:"-" db:"password_hash"`
 	Status              UserStatus `json:"status" db:"status"`
+	SystemRole          string     `json:"system_role" db:"system_role"`
 	FirstSetupCompleted bool       `json:"first_setup_completed" db:"first_setup_completed"`
 	EmailVerifiedAt     *time.Time `json:"email_verified_at,omitempty" db:"email_verified_at"`
 	CreatedAt           time.Time  `json:"created_at" db:"created_at"`

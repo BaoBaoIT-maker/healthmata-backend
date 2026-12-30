@@ -32,6 +32,14 @@ const (
 	EnvGeminiModel   = "GEMINI_MODEL"
 	EnvGeminiBaseURL = "GEMINI_BASE_URL"
 
+	EnvBillingEnableSandboxSimulator = "BILLING_ENABLE_SANDBOX_SIMULATOR"
+	EnvBillingSandboxSecret          = "BILLING_SANDBOX_SECRET"
+	EnvBillingAppleIssuerID          = "BILLING_APPLE_ISSUER_ID"
+	EnvBillingAppleKeyID             = "BILLING_APPLE_KEY_ID"
+	EnvBillingApplePrivateKey        = "BILLING_APPLE_PRIVATE_KEY"
+	EnvBillingGoogleServiceAccount   = "BILLING_GOOGLE_SERVICE_ACCOUNT"
+	EnvBillingGooglePackageName      = "BILLING_GOOGLE_PACKAGE_NAME"
+
 	DefaultPort          = "8080"
 	DefaultAPIPrefix     = "/api/v1"
 	DefaultJWTAccessExp  = 15 * time.Minute
@@ -136,6 +144,26 @@ const (
 
 	RateLimitPrivacyStatusLookupRequests = 10
 	RateLimitPrivacyStatusLookupWindow   = 1 * time.Minute
+
+	RateLimitBillingReadRequests = 60
+	RateLimitBillingReadWindow   = 1 * time.Minute
+
+	RateLimitBillingWriteRequests = 15
+	RateLimitBillingWriteWindow   = 1 * time.Minute
+
+	RateLimitBillingWebhookRequests = 60
+	RateLimitBillingWebhookWindow   = 1 * time.Minute
+
+	// Flow 13 billing bounds and canonical feature codes
+	BillingOfferCacheTTL            = 60 * time.Second
+	BillingTxListDefaultLimit       = 20
+	BillingTxListMaxLimit           = 100
+	BillingMaxNoteRunes             = 255
+	BillingMaxExternalIDLen         = 128
+	BillingMaxReceiptLen            = 8192
+	BillingMonthlyDuration          = 30 * 24 * time.Hour
+	BillingYearlyDuration           = 365 * 24 * time.Hour
+	FeatureReportTemplateFamilyPlus = "REPORT_TEMPLATE_FAMILY_PLUS"
 
 	// Flow 11 care task bounds
 	CareTaskMaxTitleRunes = 160
@@ -293,6 +321,9 @@ type SecurityPolicy struct {
 	PrivacyRead         RateLimitRule
 	PrivacyWrite        RateLimitRule
 	PrivacyStatusLookup RateLimitRule
+	BillingRead         RateLimitRule
+	BillingWrite        RateLimitRule
+	BillingWebhook      RateLimitRule
 }
 
 // DefaultSecurityPolicy returns the canonical code-defined security configuration for HealMata.
@@ -331,6 +362,9 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		PrivacyRead:         RateLimitRule{MaxRequests: RateLimitPrivacyReadRequests, Window: RateLimitPrivacyReadWindow},
 		PrivacyWrite:        RateLimitRule{MaxRequests: RateLimitPrivacyWriteRequests, Window: RateLimitPrivacyWriteWindow},
 		PrivacyStatusLookup: RateLimitRule{MaxRequests: RateLimitPrivacyStatusLookupRequests, Window: RateLimitPrivacyStatusLookupWindow},
+		BillingRead:         RateLimitRule{MaxRequests: RateLimitBillingReadRequests, Window: RateLimitBillingReadWindow},
+		BillingWrite:        RateLimitRule{MaxRequests: RateLimitBillingWriteRequests, Window: RateLimitBillingWriteWindow},
+		BillingWebhook:      RateLimitRule{MaxRequests: RateLimitBillingWebhookRequests, Window: RateLimitBillingWebhookWindow},
 	}
 }
 
@@ -355,7 +389,18 @@ type GeminiConfig struct {
 	Timeout  time.Duration
 }
 
-// Config holds server, API, database, OAuth, mail, and AI configuration loaded from environment variables.
+// BillingConfig holds Flow 13 billing adapter settings. Sandbox simulator defaults to false unless explicitly enabled.
+type BillingConfig struct {
+	EnableSandboxSimulator bool
+	SandboxSecret          string
+	AppleIssuerID          string
+	AppleKeyID             string
+	ApplePrivateKey        string
+	GoogleServiceAccount   string
+	GooglePackageName      string
+}
+
+// Config holds server, API, database, OAuth, mail, AI, and billing configuration loaded from environment variables.
 type Config struct {
 	Port             string
 	APIPrefix        string
@@ -366,6 +411,7 @@ type Config struct {
 	JWTRefreshExpiry time.Duration
 	Mail             MailConfig
 	Gemini           GeminiConfig
+	Billing          BillingConfig
 }
 
 // Load populates environment variables from .env (if present) and returns Config.
@@ -450,6 +496,15 @@ func Load() Config {
 			Model:    geminiModel,
 			BaseURL:  geminiBaseURL,
 			Timeout:  GeminiSelectorTimeout,
+		},
+		Billing: BillingConfig{
+			EnableSandboxSimulator: strings.EqualFold(strings.TrimSpace(os.Getenv(EnvBillingEnableSandboxSimulator)), "true"),
+			SandboxSecret:          strings.TrimSpace(os.Getenv(EnvBillingSandboxSecret)),
+			AppleIssuerID:          strings.TrimSpace(os.Getenv(EnvBillingAppleIssuerID)),
+			AppleKeyID:             strings.TrimSpace(os.Getenv(EnvBillingAppleKeyID)),
+			ApplePrivateKey:        strings.TrimSpace(os.Getenv(EnvBillingApplePrivateKey)),
+			GoogleServiceAccount:   strings.TrimSpace(os.Getenv(EnvBillingGoogleServiceAccount)),
+			GooglePackageName:      strings.TrimSpace(os.Getenv(EnvBillingGooglePackageName)),
 		},
 	}
 }

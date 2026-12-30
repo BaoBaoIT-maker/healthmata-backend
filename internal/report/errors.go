@@ -10,10 +10,11 @@ var (
 	ErrAccessDenied       = errors.New("access denied")
 	ErrNotFound           = errors.New("report not found")
 	ErrValidationFailed   = errors.New("validation failed")
-	ErrReportNotReady     = errors.New("report is not ready yet")
-	ErrRetryNotAllowed    = errors.New("report retry is only allowed for failed or stale jobs")
-	ErrOperationKeyReused = errors.New("idempotency key reused with different payload")
-	ErrInternalError      = errors.New("internal server error")
+	ErrReportNotReady      = errors.New("report is not ready yet")
+	ErrRetryNotAllowed     = errors.New("report retry is only allowed for failed or stale jobs")
+	ErrOperationKeyReused  = errors.New("idempotency key reused with different payload")
+	ErrEntitlementRequired = errors.New("Family Plus entitlement is required for this report template")
+	ErrInternalError       = errors.New("internal server error")
 )
 
 type ErrorCode string
@@ -26,6 +27,7 @@ const (
 	REPORT_NOT_READY     ErrorCode = "REPORT_NOT_READY"
 	RETRY_NOT_ALLOWED    ErrorCode = "RETRY_NOT_ALLOWED"
 	OPERATION_KEY_REUSED ErrorCode = "OPERATION_KEY_REUSED"
+	ENTITLEMENT_REQUIRED ErrorCode = "ENTITLEMENT_REQUIRED"
 	INTERNAL_ERROR       ErrorCode = "INTERNAL_ERROR"
 
 	MsgInternalError = "An unexpected server error occurred. Please try again."
@@ -39,6 +41,7 @@ var errorHTTPStatusMap = map[ErrorCode]int{
 	REPORT_NOT_READY:     http.StatusConflict,
 	RETRY_NOT_ALLOWED:    http.StatusConflict,
 	OPERATION_KEY_REUSED: http.StatusConflict,
+	ENTITLEMENT_REQUIRED: http.StatusForbidden,
 	INTERNAL_ERROR:       http.StatusInternalServerError,
 }
 
@@ -48,6 +51,8 @@ func FromError(err error) (ErrorCode, int) {
 		return AUTH_REQUIRED, errorHTTPStatusMap[AUTH_REQUIRED]
 	case errors.Is(err, ErrAccessDenied):
 		return ACCESS_DENIED, errorHTTPStatusMap[ACCESS_DENIED]
+	case errors.Is(err, ErrEntitlementRequired):
+		return ENTITLEMENT_REQUIRED, errorHTTPStatusMap[ENTITLEMENT_REQUIRED]
 	case errors.Is(err, ErrNotFound):
 		return RESOURCE_NOT_FOUND, errorHTTPStatusMap[RESOURCE_NOT_FOUND]
 	case errors.Is(err, ErrReportNotReady):

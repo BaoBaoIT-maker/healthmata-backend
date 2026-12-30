@@ -23,7 +23,15 @@ const (
 	OperationScopeReport = "REPORT"
 	CommandCreateReport  = "CREATE_REPORT"
 	CommandRetryReport   = "RETRY_REPORT"
+
+	TemplateStandard   = "STANDARD"
+	TemplateFamilyPlus = "FAMILY_PLUS"
 )
+
+// EntitlementChecker abstracts optional Plus feature gating (SOLID DIP, implemented by internal/billing).
+type EntitlementChecker interface {
+	HasFeature(ctx context.Context, accountID, featureCode string) (bool, error)
+}
 
 // ReportScope configures which data domains are frozen into the report snapshot.
 type ReportScope struct {
@@ -62,6 +70,7 @@ type ReportSnapshot struct {
 	FromDate   string                  `json:"from_date"`
 	ToDate     string                  `json:"to_date"`
 	Timezone   string                  `json:"timezone"`
+	Template   string                  `json:"template,omitempty"`
 	Scope      ReportScope             `json:"scope"`
 	Health     *HealthSnapshotData     `json:"health,omitempty"`
 	Medication *MedicationSnapshotData `json:"medication,omitempty"`
@@ -169,6 +178,7 @@ type CreateReportRequest struct {
 	PeriodDays int          `json:"period_days"`
 	EndDate    string       `json:"end_date"`
 	Locale     string       `json:"locale"`
+	Template   string       `json:"template,omitempty"`
 	Scope      *ReportScope `json:"scope"`
 }
 

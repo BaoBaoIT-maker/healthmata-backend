@@ -28,13 +28,14 @@ type Service interface {
 }
 
 type serviceImpl struct {
-	repo       Repository
-	author     authz.ProfileAuthorizer
-	healthRdr  HealthSnapshotReader
-	medRdr     MedicationSnapshotReader
-	dispatcher JobDispatcher
-	narrator   SnapshotNarrator
-	nowFn      func() time.Time
+	repo        Repository
+	author      authz.ProfileAuthorizer
+	healthRdr   HealthSnapshotReader
+	medRdr      MedicationSnapshotReader
+	dispatcher  JobDispatcher
+	narrator    SnapshotNarrator
+	entitlement EntitlementChecker
+	nowFn       func() time.Time
 }
 
 // NewService constructs a Flow 12 report Service.
@@ -119,6 +120,23 @@ func (s *serviceImpl) CreateReport(ctx context.Context, actorID, profileID, idem
 		return nil, fmt.Errorf("%w: scope.health must be true", ErrValidationFailed)
 	}
 
+	tmpl := strings.ToUpper(strings.TrimSpace(req.Template))
+	if tmpl == "" {
+		tmpl = TemplateStandard
+	}
+	if tmpl != TemplateStandard && tmpl != TemplateFamilyPlus {
+		return nil, fmt.Errorf("%w: template must be STANDARD or FAMILY_PLUS", ErrValidationFailed)
+	}
+	if tmpl == TemplateFamilyPlus && s.entitlement != nil {
+		ok, err := s.entitlement.HasFeature(ctx, access.OwnerAccountID, config.FeatureReportTemplateFamilyPlus)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrEntitlementRequired
+		}
+	}
+
 	locObj, tzName := loadLocation(access.Timezone)
 	nowLocal := s.nowFn().In(locObj)
 	todayLocal := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, locObj)
@@ -166,6 +184,7 @@ func (s *serviceImpl) CreateReport(ctx context.Context, actorID, profileID, idem
 		FromDate:   fromDay.Format(dateLayoutYMD),
 		ToDate:     endDay.Format(dateLayoutYMD),
 		Timezone:   tzName,
+		Template:   tmpl,
 		Scope:      scope,
 		Health:     healthSnap,
 		Medication: medSnap,
@@ -176,11 +195,13 @@ func (s *serviceImpl) CreateReport(ctx context.Context, actorID, profileID, idem
 		ProfileID  string      `json:"profile_id"`
 		PeriodDays int         `json:"period_days"`
 		EndDate    string      `json:"end_date"`
+		Template   string      `json:"template"`
 		Scope      ReportScope `json:"scope"`
 	}{
 		ProfileID:  access.ProfileID,
 		PeriodDays: periodDays,
 		EndDate:    endDay.Format(dateLayoutYMD),
+		Template:   tmpl,
 		Scope:      scope,
 	})
 

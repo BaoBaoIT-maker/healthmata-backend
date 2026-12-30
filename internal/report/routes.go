@@ -51,6 +51,7 @@ func InitModule(
 	healthRepo health.Repository,
 	geminiClient gemini.Client,
 	aiProvider string,
+	entitlement ...EntitlementChecker,
 ) *BoundedWorker {
 	repo := NewRepository(db)
 	healthRdr := NewSQLHealthSnapshotReader(healthSvc, healthRepo)
@@ -62,6 +63,11 @@ func InitModule(
 	worker := NewBoundedWorker(repo, geminiGen, fallback, validator, aiProvider, config.ReportWorkerMaxConcurrency)
 
 	svc := NewService(repo, author, healthRdr, medRdr, worker, worker)
+	if len(entitlement) > 0 && entitlement[0] != nil {
+		if impl, ok := svc.(*serviceImpl); ok {
+			impl.entitlement = entitlement[0]
+		}
+	}
 	h := NewHandler(svc)
 
 	if db != nil {

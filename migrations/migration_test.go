@@ -60,6 +60,8 @@ var expectedFiles = []string{
 	"000016_create_care_tasks_and_handoffs.down.sql",
 	"000017_create_privacy_exports_and_deletions.up.sql",
 	"000017_create_privacy_exports_and_deletions.down.sql",
+	"000018_create_billing_and_rbac.up.sql",
+	"000018_create_billing_and_rbac.down.sql",
 }
 
 var expectedTables = []string{
@@ -93,6 +95,9 @@ var expectedTables = []string{
 	"care_task_reminder_preferences",
 	"privacy_export_jobs",
 	"privacy_deletion_requests",
+	"billing_offers",
+	"billing_subscriptions",
+	"billing_transactions",
 }
 
 var expectedIndexes = []string{
@@ -143,6 +148,12 @@ var expectedIndexes = []string{
 	"idx_privacy_export_jobs_profile_open",
 	"uq_privacy_deletion_tracking_code",
 	"uq_privacy_deletion_active",
+	"uq_billing_offers_code",
+	"uq_billing_subscriptions_channel_ext",
+	"uq_billing_subscriptions_active_payer",
+	"idx_billing_subscriptions_payer_updated",
+	"uq_billing_transactions_sub_ext_type",
+	"idx_billing_transactions_sub_occurred",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.

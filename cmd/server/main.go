@@ -15,6 +15,7 @@ import (
 	"healthmata/internal/auth"
 	authmw "healthmata/internal/auth/middleware"
 	authrepo "healthmata/internal/auth/repository"
+	"healthmata/internal/billing"
 	"healthmata/internal/caretask"
 	"healthmata/internal/config"
 	"healthmata/internal/family"
@@ -87,13 +88,14 @@ func main() {
 		if statusCache != nil {
 			invalidateStatus = statusCache.Invalidate
 		}
-		privacyWorker = privacy.InitModule(apiGroup, db, authMW, profileAuthz, invalidateStatus, caretask.OnAccountLockedTx)
+		billingSvc := billing.InitModule(apiGroup, db, cfg, authMW, profileAuthz)
+		privacyWorker = privacy.InitModule(apiGroup, db, authMW, profileAuthz, invalidateStatus, caretask.OnAccountLockedTx, billing.OnAccountLockedTx)
 		medication.InitModule(apiGroup, db, authMW, profileAuthz)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
 		reportGeminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, config.GeminiReportTimeout)
 		healthSvc, healthRepo := health.InitModule(apiGroup, db, authMW, profileAuthz, geminiClient, cfg.Gemini.Provider)
 		reminder.InitModule(apiGroup, db, authMW, profileAuthz)
-		reportWorker = report.InitModule(apiGroup, db, authMW, profileAuthz, healthSvc, healthRepo, reportGeminiClient, cfg.Gemini.Provider)
+		reportWorker = report.InitModule(apiGroup, db, authMW, profileAuthz, healthSvc, healthRepo, reportGeminiClient, cfg.Gemini.Provider, billingSvc)
 
 		// Root domain health check reusing authHandler.Health (Option B)
 		router.GET(RootRoute, authHandler.Health)

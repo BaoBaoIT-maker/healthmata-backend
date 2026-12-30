@@ -2597,3 +2597,154 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 
 ## 3. Mã lỗi Flow 10
 `AUTH_REQUIRED (401)`, `REAUTH_FAILED (401)`, `ACCESS_DENIED (403)`, `RESOURCE_NOT_FOUND (404)`, `CONCURRENT_EXPORT_LIMIT (409)`, `EXPORT_NOT_READY (409)`, `DELETION_ALREADY_REQUESTED (409)`, `OPERATION_KEY_REUSED (409)`, `EXPORT_EXPIRED (410)`, `VALIDATION_FAILED (422)`.
+
+
+---
+
+## Phần 9: Flow 13 — Family Plus Billing, Quản lý & Khôi phục gói (`s35`, `s35-checkout`, `s36`, `s36-restore`, `ops06`)
+
+> **Nguyên tắc bắt buộc (`HM-FLOW-13`):**
+> - **Thanh toán ≠ Xác minh ≠ Quyền lợi ≠ Quyền dữ liệu sức khỏe.** Mua Family Plus **không** tạo `access_grants` xem hồ sơ người thân; hết hạn gói **không** xóa dữ liệu gốc, **không** khóa tính năng cơ bản hoặc xuất dữ liệu gốc (Flow 10).
+> - **Flow 12 (`POST /profiles/:profileId/reports`):** hỗ trợ thêm trường tùy chọn `"template": "STANDARD" | "FAMILY_PLUS"` (mặc định `"STANDARD"` miễn phí). Nếu gửi `"FAMILY_PLUS"` mà chưa có quyền lợi Plus → trả `403 ENTITLEMENT_REQUIRED` để FE điều hướng sang `s35`.
+> - **Sandbox Simulator:** chỉ bật khi biến môi trường `BILLING_ENABLE_SANDBOX_SIMULATOR=true` (mặc định tắt trên Production). Hai kênh `APPLE_APP_STORE` / `GOOGLE_PLAY` trả `503 CHANNEL_NOT_CONFIGURED` cho tới khi gắn credentials thật.
+
+### 9.1. `GET /api/v1/billing/offers?locale=vi` (`s35`)
+- **Auth:** Bearer Token.
+- **Response `200 OK`:**
+```json
+{
+  "data": {
+    "catalog_available": true,
+    "locale": "vi",
+    "items": [
+      {
+        "offer_id": "uuid",
+        "code": "family_plus_monthly",
+        "billing_period": "MONTHLY",
+        "price_minor": 59000,
+        "currency": "VND",
+        "title": "Family Plus · Hàng tháng",
+        "features": [
+          "Báo cáo nâng cao Family Plus",
+          "Mẫu tổng hợp mở rộng cho gia đình",
+          "Giữ nguyên toàn bộ tính năng cơ bản và xuất dữ liệu gốc"
+        ],
+        "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
+        "version": 1
+      }
+    ],
+    "core_notice": "Các tính năng cơ bản (lịch thuốc, ghi nhận sức khỏe, chia sẻ gia đình theo quyền và xuất dữ liệu gốc) luôn miễn phí và tách biệt khỏi Family Plus."
+  }
+}
+```
+
+### 9.2. `GET /api/v1/billing/entitlement` (`s35`, `s36`, Flow 12)
+- **Auth:** Bearer Token.
+- **Response `200 OK`:**
+```json
+{
+  "data": {
+    "has_active_plus": true,
+    "effective_status": "ACTIVE",
+    "feature_codes": ["REPORT_TEMPLATE_FAMILY_PLUS"],
+    "subscription": {
+      "subscription_id": "uuid",
+      "beneficiary_profile_id": "uuid",
+      "offer_code": "family_plus_monthly",
+      "channel": "SANDBOX_SIMULATOR",
+      "external_subscription_id": "SUB-SBX-1234ABCD",
+      "is_sandbox": true,
+      "status": "ACTIVE",
+      "auto_renew": true,
+      "current_period_start": "2026-12-30T03:00:00Z",
+      "current_period_end": "2027-01-29T03:00:00Z",
+      "version": 1,
+      "updated_at": "2026-12-30T03:00:00Z"
+    },
+    "server_time": "2026-12-30T03:01:00Z"
+  }
+}
+```
+*(Trạng thái `effective_status`: `FREE`, `PENDING_VERIFICATION`, `ACTIVE`, `CANCEL_SCHEDULED`, `GRACE_PERIOD`, `EXPIRED`, `REFUNDED`, `REVOKED`.)*
+
+### 9.3. `POST /api/v1/billing/sandbox/checkout-token` (chỉ bật khi `BILLING_ENABLE_SANDBOX_SIMULATOR=true`)
+- **Request:**
+```json
+{
+  "offer_code": "family_plus_monthly",
+  "outcome": "VERIFIED"
+}
+```
+*(`outcome`: `VERIFIED` | `PENDING` | `REVOKED`.)*
+- **Response `200 OK`:** trả về `receipt` đã ký HMAC-SHA256 kèm `external_subscription_id`, `external_tx_id`, `offer_version`.
+
+### 9.4. `POST /api/v1/billing/purchases/verify` (`s35-checkout` → `s36`)
+- **Header:** `Idempotency-Key: <unique-key>` (khuyến nghị).
+- **Request:**
+```json
+{
+  "beneficiary_profile_id": "<owner-profile-uuid>",
+  "offer_code": "family_plus_monthly",
+  "offer_version": 1,
+  "channel": "SANDBOX_SIMULATOR",
+  "receipt": "<signed-store-receipt>",
+  "external_subscription_id": "SUB-SBX-1234ABCD",
+  "external_tx_id": "TX-SBX-5678EFGH"
+}
+```
+- **Response:**
+  - `200 OK` khi xác minh xong (`ACTIVE`).
+  - `202 Accepted` khi đang chờ (`PENDING_VERIFICATION`).
+  - `409 OFFER_CHANGED` khi `offer_version` cũ.
+  - `409 BINDING_CONFLICT` khi `external_subscription_id` đã gắn tài khoản khác.
+  - `401 INVALID_RECEIPT` khi chữ ký receipt sai/bị sửa.
+  - `503 CHANNEL_NOT_CONFIGURED` khi gọi kênh Apple/Google chưa cấu hình key.
+
+### 9.5. `POST /api/v1/billing/subscriptions/cancel-renewal` (`s36` + popup `cancelRenewal`)
+- **Request:**
+```json
+{
+  "expected_version": 1
+}
+```
+- **Response `200 OK`:** trả `subscription.status = "CANCEL_SCHEDULED"`, `auto_renew = false`, **vẫn giữ `entitlement.has_active_plus = true` tới `current_period_end`**.
+
+### 9.6. `POST /api/v1/billing/purchases/restore` (`s36-restore`)
+- **Request:**
+```json
+{
+  "beneficiary_profile_id": "<owner-profile-uuid>",
+  "channel": "SANDBOX_SIMULATOR",
+  "receipt": "<signed-store-receipt>",
+  "external_subscription_id": "SUB-SBX-1234ABCD"
+}
+```
+- **Response `200 OK`:** `data.result` luôn là 1 trong 4 kết quả tường minh:
+  - `RESTORED`
+  - `NO_VALID_PURCHASE`
+  - `BINDING_CONFLICT`
+  - `PENDING_VERIFICATION`
+
+### 9.7. `GET /api/v1/billing/transactions?limit=20` (`s36`)
+- **Response `200 OK`:** sổ cái bất biến (`tx_type`: `PURCHASE`, `RENEWAL`, `CANCEL_RENEWAL`, `REFUND`, `REVOKE`, `RECONCILE`), không bao giờ trả `receipt_hash` hay raw receipt.
+
+### 9.8. `POST /api/v1/billing/webhooks/:channel` (Server-to-Server)
+- Public endpoint, giới hạn IP rate limit, bắt buộc chữ ký `X-Billing-Signature` hợp lệ (HMAC với `SANDBOX_SIMULATOR`).
+- Chống replay (`IGNORED_DUPLICATE`) và chống event cũ hồi sinh quyền sau `REFUNDED`/`REVOKED` (`IGNORED_STALE`).
+
+### 9.9. `GET /api/v1/billing/ops/transactions?is_sandbox=false&limit=20` (`ops06`, role `FINANCE` hoặc `SUPPORT`)
+- Kiểm tra `users.system_role` (`FINANCE` hoặc `SUPPORT`) từ `UserStatusCache`. User thường nhận `403 ACCESS_DENIED`.
+- Cho phép lọc `?is_sandbox=false` để Finance đối soát doanh thu thực không lẫn giao dịch sandbox.
+
+### 9.10. `POST /api/v1/billing/ops/reconcile` (`ops06`, chỉ role `FINANCE`)
+- Kiểm tra `users.system_role === "FINANCE"` từ `UserStatusCache`. User thường nhận `403 ACCESS_DENIED`.
+- **Request:**
+```json
+{
+  "subscription_id": "<sub-uuid>",
+  "target_status": "REFUNDED",
+  "note": "Confirmed refund on store ledger",
+  "expected_version": 2
+}
+```
+- **Response `200 OK`:** cập nhật trạng thái gói và ghi thêm 1 dòng `RECONCILE` (`amount_minor = 0`, `actor_account_id = finance_user_id`) vào sổ cái bất biến.

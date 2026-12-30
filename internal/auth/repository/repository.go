@@ -63,7 +63,7 @@ func (r *authRepository) Ping(ctx context.Context) error {
 	return r.db.PingContext(ctx)
 }
 
-const userSelectColumns = `id, full_name, email, phone, password_hash, status, first_setup_completed, email_verified_at, created_at, updated_at`
+const userSelectColumns = `id, full_name, email, phone, password_hash, status, system_role, first_setup_completed, email_verified_at, created_at, updated_at`
 
 func scanUserRow(row *sql.Row) (*model.User, error) {
 	var u model.User
@@ -75,6 +75,7 @@ func scanUserRow(row *sql.Row) (*model.User, error) {
 		&u.Phone,
 		&u.PasswordHash,
 		&statusStr,
+		&u.SystemRole,
 		&u.FirstSetupCompleted,
 		&u.EmailVerifiedAt,
 		&u.CreatedAt,
