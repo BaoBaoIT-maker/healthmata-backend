@@ -3139,57 +3139,256 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 > - **Tách 5 lớp độc lập:** Quyền Packet ≠ Quyền Join phòng ≠ Trạng thái kết nối ≠ Xác nhận dịch vụ ≠ Tài liệu công bố.
 > - **Phòng 1–1 chặt chẽ:** Chỉ **chủ hồ sơ bệnh nhân (`profiles.owner_account_id`)** và **bác sĩ được phân công (`doctors.account_id`, `status = ACTIVE`)** được qua Gate. Payer/caregiver đặt hộ bị chặn `403 ACCESS_DENIED`.
 > - **Không bắt mua Family Plus** để chia sẻ dữ liệu gốc (`MEDICINE`, `HEALTH`, `REPORT`) trong buổi khám.
-> - **Điều khiển kênh gọi qua `.env`:** `CONSULTATION_ROOM_PROVIDER=SANDBOX` (mặc định, 0 đồng) hoặc `LIVEKIT` (cần `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`). Backend ký JWT HS256 in-memory (< 1ms, không gọi HTTP ra ngoài).
+> - **Điều khiển kênh gọi qua `.env`:** `CONSULTATION_ROOM_PROVIDER=SANDBOX` (mặc định, 0 đồng) hoặc `LIVEKIT` (cần `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`). Hiện Render đã bật `LIVEKIT` (`wss://healmata-vqltatfd.livekit.cloud`).
+> - **Tài khoản bác sĩ demo trên Render (mật khẩu chung `Doctor@12345`, đăng nhập qua `POST /api/v1/auth/sign-in/email`):**
+>   - `doctor.cindy@healmata.dev` (`BS. Cindy Hoa` — `d0000000-0000-4000-8000-000000000001`)
+>   - `doctor.laura@healmata.dev` (`BS. Laura Kim` — `d0000000-0000-4000-8000-000000000002`)
+>   - `doctor.chris@healmata.dev` (`BS. Chris Tan` — `d0000000-0000-4000-8000-000000000003`)
 
-### 11.1. Chia sẻ / Xem / Thu hồi Packet (`s59`, `POP19`, `DOC05`)
-- **`POST /api/v1/bookings/:bookingId/packet`** *(chỉ chủ hồ sơ bệnh nhân, booking phải `CONFIRMED`)*
-  - Request: `{ "scopes": ["MEDICINE", "HEALTH", "REPORT"] }` *(ít nhất 1 scope; server tự chụp snapshot từ DB: tối đa 50 thuốc `ACTIVE`, 7 ngày / 100 bản ghi sức khỏe, 3 báo cáo `READY`)*.
-  - Response `200 OK`: `{ "booking_id", "shared": true, "can_revoke": true, "packet": { "packet_id", "version", "scopes", "snapshot_data", "status": "ACTIVE", "expires_at" } }`.
-- **`GET /api/v1/bookings/:bookingId/packet`** *(chủ hồ sơ hoặc bác sĩ được giao)*
-  - Response `200 OK`: `{ "booking_id", "shared": true|false, "can_revoke": true|false, "packet": {...}|null }`.
-- **`DELETE /api/v1/bookings/:bookingId/packet`** *(chỉ chủ hồ sơ — `POP19`)*
-  - Thu hồi packet ngay lập tức (`status: "REVOKED"`).
-
-### 11.2. Phòng Video 1–1 (`s60`, `s61`, `s62`, `DOC06`)
-- **`POST /api/v1/bookings/:bookingId/session/join`** *(cả bệnh nhân & bác sĩ; hỗ trợ rejoin)*
-  - Response `200 OK`:
-    ```json
-    {
-      "success": true,
-      "data": {
-        "booking_id": "uuid",
-        "room_name": "hm-room-<bookingId>-v2",
-        "channel": "LIVEKIT",
-        "ws_url": "wss://your-project.livekit.cloud",
-        "token": "<hs256-jwt-15m>",
-        "expires_at": "2026-12-31T02:15:00Z",
-        "role": "PATIENT",
-        "session": { "session_id": "uuid", "status": "CONNECTED", "patient_joined_at": "...", "doctor_joined_at": null }
+### 11.1. `POST /api/v1/bookings/:bookingId/packet` (`s59` → `POP19` — Chia sẻ Packet)
+- **Auth:** `Authorization: Bearer <patient_access_token>` *(chỉ chủ hồ sơ bệnh nhân; booking phải `CONFIRMED`)*
+- **Request:**
+```json
+{
+  "scopes": ["MEDICINE", "HEALTH", "REPORT"]
+}
+```
+*(Giá trị hợp lệ: `"MEDICINE"`, `"HEALTH"`, `"REPORT"` — ít nhất 1 scope. Server tự chụp snapshot từ DB: tối đa 50 lịch thuốc `ACTIVE`, 7 ngày / 100 bản ghi sức khỏe, 3 báo cáo `READY`.)*
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+    "shared": true,
+    "can_revoke": true,
+    "packet": {
+      "packet_id": "uuid",
+      "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+      "shared_by_account_id": "patient-user-uuid",
+      "version": 1,
+      "scopes": ["MEDICINE", "HEALTH", "REPORT"],
+      "snapshot_data": {
+        "captured_at": "2026-12-31T02:50:00Z",
+        "medications": [],
+        "health_records": [],
+        "reports": [],
+        "missing_sources": ["MEDICINE", "HEALTH", "REPORT"]
       },
-      "message": "SUCCESS"
+      "status": "ACTIVE",
+      "expires_at": "2027-01-01T03:20:00Z",
+      "created_at": "2026-12-31T02:50:00Z",
+      "updated_at": "2026-12-31T02:50:00Z"
     }
-    ```
-  - Khi phòng đã `ENDED` → **`409 SESSION_ENDED`**.
-  - Khi `LIVEKIT` ngoài khung giờ (trước 15p / sau 30p) → **`409 RESOURCE_STATE_CONFLICT`**.
-- **`GET /api/v1/bookings/:bookingId/session`** *(màn `s62` — 3 lớp độc lập)*
-  - Response `200 OK`: `{ "booking_id", "booking_status", "session_status", "service_confirmed", "document_status", "published_document_version", "has_active_packet", "session", "server_time" }`.
-- **`POST /api/v1/bookings/:bookingId/session/end`** → chuyển `session_status = "ENDED"` (không tự xác nhận dịch vụ).
-- **`POST /api/v1/bookings/:bookingId/service/confirm`** *(chỉ bác sĩ được giao — `DOC07`)* → ghi nhận `service_confirmed_at` tách biệt.
+  },
+  "message": "SUCCESS"
+}
+```
+*(Chia sẻ lại sẽ tự động thu hồi bản cũ và tăng `version` lên `2`.)*
 
-### 11.3. Phía Bác sĩ (`DOC03`) & Tài liệu sau khám (`DOC07`, `POP20`, `s63`)
-- **`GET /api/v1/doctor/bookings?limit=20`** *(chỉ tài khoản có `doctors.account_id` và `status = ACTIVE`)* → `{ "doctor_id", "items": [ BookingView... ] }`.
-- **`PUT /api/v1/bookings/:bookingId/document/draft`** *(bác sĩ)* — `{ "title": "...", "body": "..." }`. Bản `DRAFT` **không bao giờ** trả cho bệnh nhân.
-- **`POST /api/v1/bookings/:bookingId/document/publish`** *(bác sĩ — `POP20`)* — `{ "title": "...", "body": "...", "amendment_reason": "..." }`.
-  - Lần đầu tạo `PUBLISHED v1` (có thể bỏ trống `title`/`body` để dùng bản `DRAFT` hiện tại).
-  - Các lần sửa sau (`v2`, `v3`...) **bắt buộc nhập `amendment_reason`** (`422` nếu thiếu), bảo lưu nguyên vẹn các bản cũ trong `amendments`.
-- **`GET /api/v1/bookings/:bookingId/document`** → `{ "booking_id", "status": "NOT_PUBLISHED"|"DRAFT"|"PUBLISHED"|"AMENDED", "draft" (chỉ bác sĩ), "published", "amendments": [...] }`.
-- **`GET /api/v1/bookings/:bookingId/document/download`** → trả file HTML sạch (`text/html; charset=utf-8`, `Content-Disposition: attachment`).
+### 11.2. `GET /api/v1/bookings/:bookingId/packet` (`s59`, `DOC05` — Xem Packet)
+- **Auth:** Chủ hồ sơ bệnh nhân (`can_revoke: true`) **hoặc** bác sĩ được phân công (`can_revoke: false`).
+- **Response `200 OK` (khi đang chia sẻ):** giống cấu trúc `11.1`.
+- **Response `200 OK` (khi chưa chia sẻ / đã thu hồi / lịch bị hủy):**
+```json
+{
+  "success": true,
+  "data": {
+    "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+    "shared": false,
+    "can_revoke": false
+  },
+  "message": "SUCCESS"
+}
+```
 
-### 11.4. Mã lỗi Flow 16 bổ sung
-| HTTP | `error.code` | Ý nghĩa |
+### 11.3. `DELETE /api/v1/bookings/:bookingId/packet` (`POP19` — Thu hồi Packet)
+- **Auth:** Chỉ chủ hồ sơ bệnh nhân.
+- **Response `200 OK`:** *(Không trả ngược `snapshot_data` nặng về client sau khi đã thu hồi.)*
+```json
+{
+  "success": true,
+  "data": {
+    "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+    "shared": false,
+    "can_revoke": false
+  },
+  "message": "SUCCESS"
+}
+```
+
+### 11.4. `POST /api/v1/bookings/:bookingId/session/join` (`s60`, `s61`, `DOC06` — Vào / Rejoin phòng 1–1)
+- **Auth:** Chủ hồ sơ bệnh nhân (`role: "PATIENT"`) **hoặc** bác sĩ được phân công (`role: "DOCTOR"`).
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+    "room_name": "hm-room-aa6e2d21-77b3-425b-a536-544c750169b5-v2",
+    "channel": "LIVEKIT",
+    "ws_url": "wss://healmata-vqltatfd.livekit.cloud",
+    "token": "<hs256-jwt-15m>",
+    "expires_at": "2026-12-31T03:05:00Z",
+    "role": "PATIENT",
+    "session": {
+      "session_id": "uuid",
+      "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+      "channel": "LIVEKIT",
+      "room_name": "hm-room-aa6e2d21-77b3-425b-a536-544c750169b5-v2",
+      "status": "CONNECTED",
+      "patient_joined_at": "2026-12-31T02:50:00Z",
+      "doctor_joined_at": null,
+      "version": 1,
+      "created_at": "2026-12-31T02:50:00Z",
+      "updated_at": "2026-12-31T02:50:00Z"
+    }
+  },
+  "message": "SUCCESS"
+}
+```
+*(FE dùng LiveKit SDK gọi `await room.connect(data.ws_url, data.token)`. Rejoin khi rớt mạng gọi lại đúng endpoint này — backend cấp JWT mới vào cùng `room_name`. Nếu phòng đã `ENDED` → **`409 SESSION_ENDED`**. Khi bật `LIVEKIT`, chỉ mở cửa từ `slot_start_at - 15 phút` đến `slot_end_at + 30 phút`, ngoài khung → **`409 RESOURCE_STATE_CONFLICT`**.)*
+
+### 11.5. `GET /api/v1/bookings/:bookingId/session` (`s62` — Trạng thái 3 lớp độc lập)
+- **Auth:** Chủ hồ sơ bệnh nhân hoặc bác sĩ được phân công.
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+    "booking_status": "CONFIRMED",
+    "session_status": "ENDED",
+    "service_confirmed": false,
+    "document_status": "NOT_PUBLISHED",
+    "published_document_version": 0,
+    "has_active_packet": true,
+    "session": {
+      "session_id": "uuid",
+      "status": "ENDED",
+      "patient_joined_at": "2026-12-31T02:50:00Z",
+      "doctor_joined_at": "2026-12-31T02:50:12Z",
+      "ended_at": "2026-12-31T03:00:00Z",
+      "ended_by_account_id": "doctor-user-uuid",
+      "service_confirmed_at": null,
+      "version": 3
+    },
+    "server_time": "2026-12-31T03:00:05Z"
+  },
+  "message": "SUCCESS"
+}
+```
+*(`session_status`: `"WAITING"` | `"CONNECTED"` | `"ENDED"`. `document_status`: `"NOT_PUBLISHED"` | `"PUBLISHED"` | `"AMENDED"`.)*
+
+### 11.6. `POST /api/v1/bookings/:bookingId/session/end` (`s61`, `DOC06` — Kết thúc phòng)
+- **Auth:** Chủ hồ sơ bệnh nhân hoặc bác sĩ được phân công.
+- **Response `200 OK`:** cùng cấu trúc `11.5` với `session_status: "ENDED"`. *(Không tự bật `service_confirmed = true`.)*
+
+### 11.7. `POST /api/v1/bookings/:bookingId/service/confirm` (`DOC07` — Xác nhận dịch vụ tách biệt)
+- **Auth:** Chỉ bác sĩ được phân công.
+- **Response `200 OK`:** cùng cấu trúc `11.5` với `service_confirmed: true` và `session.service_confirmed_at` có timestamp.
+
+### 11.8. `GET /api/v1/doctor/bookings?limit=20` (`DOC03` — Lịch khám được giao cho bác sĩ)
+- **Auth:** Chỉ tài khoản có `doctors.account_id` và `status = ACTIVE` (bệnh nhân thường gọi → **`403 ACCESS_DENIED`**).
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "doctor_id": "d0000000-0000-4000-8000-000000000001",
+    "items": [
+      {
+        "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+        "booking_code": "HM-F16-AA6E2",
+        "doctor_id": "d0000000-0000-4000-8000-000000000001",
+        "doctor_name": "BS. Cindy Hoa",
+        "patient_profile_id": "profile-uuid",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "slot_start_at": "2026-12-31T02:55:00Z",
+        "slot_end_at": "2026-12-31T03:25:00Z",
+        "status": "CONFIRMED",
+        "payment_status": "VERIFIED",
+        "version": 2
+      }
+    ]
+  },
+  "message": "SUCCESS"
+}
+```
+
+### 11.9. `PUT /api/v1/bookings/:bookingId/document/draft` (`DOC07` — Lưu bản nháp tài liệu)
+- **Auth:** Chỉ bác sĩ được phân công; booking phải `CONFIRMED` hoặc `COMPLETED`.
+- **Request:**
+```json
+{
+  "title": "Tóm tắt buổi tư vấn",
+  "body": "Bản nháp chỉ bác sĩ xem được."
+}
+```
+- **Response `200 OK`:** trả `DocumentResponse` với `status: "DRAFT"` và `draft: { document_id, status: "DRAFT", title, body, updated_at }`. *(Bệnh nhân không bao giờ thấy `draft`.)*
+
+### 11.10. `POST /api/v1/bookings/:bookingId/document/publish` (`DOC07` → `POP20` — Công bố / Hiệu chỉnh Amendment)
+- **Auth:** Chỉ bác sĩ được phân công; booking phải `CONFIRMED` hoặc `COMPLETED`.
+- **Request (lần đầu `v1` — có thể bỏ trống `title`/`body` nếu đã có bản `DRAFT`):**
+```json
+{
+  "title": "Tóm tắt buổi tư vấn",
+  "body": "Uống đủ nước và tiếp tục theo dõi huyết áp hằng ngày."
+}
+```
+- **Request (hiệu chỉnh `v2+` — bắt buộc `amendment_reason`, thiếu trả `422 VALIDATION_FAILED`):**
+```json
+{
+  "title": "Tóm tắt buổi tư vấn (Bổ sung)",
+  "body": "Uống đủ 2L nước mỗi ngày và ghi huyết áp sáng/tối.",
+  "amendment_reason": "Bổ sung hướng dẫn ghi huyết áp"
+}
+```
+- **Response `200 OK` (sau khi hiệu chỉnh `v2`):**
+```json
+{
+  "success": true,
+  "data": {
+    "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+    "status": "AMENDED",
+    "published": {
+      "document_id": "uuid-v2",
+      "booking_id": "aa6e2d21-77b3-425b-a536-544c750169b5",
+      "status": "PUBLISHED",
+      "version": 2,
+      "title": "Tóm tắt buổi tư vấn (Bổ sung)",
+      "body": "Uống đủ 2L nước mỗi ngày và ghi huyết áp sáng/tối.",
+      "amendment_reason": "Bổ sung hướng dẫn ghi huyết áp",
+      "published_at": "2026-12-31T03:05:00Z"
+    },
+    "amendments": [
+      {
+        "document_id": "uuid-v1",
+        "status": "PUBLISHED",
+        "version": 1,
+        "title": "Tóm tắt buổi tư vấn",
+        "body": "Uống đủ nước và tiếp tục theo dõi huyết áp hằng ngày.",
+        "published_at": "2026-12-31T03:02:00Z"
+      }
+    ]
+  },
+  "message": "SUCCESS"
+}
+```
+
+### 11.11. `GET /api/v1/bookings/:bookingId/document` (`s63`, `DOC07`) & `GET /api/v1/bookings/:bookingId/document/download` (`s63`)
+- **`GET /document`:** trả cấu trúc như `11.10`:
+  - `status`: `"NOT_PUBLISHED"` | `"DRAFT"` *(chỉ bác sĩ)* | `"PUBLISHED"` | `"AMENDED"`.
+  - **Bệnh nhân** không bao giờ nhận trường `draft`.
+- **`GET /document/download`:** trả file HTML sạch đã escape XSS (`Content-Type: text/html; charset=utf-8`, `Content-Disposition: attachment; filename="HealMata-<bookingCode>-v<version>.html"`). Nếu chưa có bản công bố → `404 RESOURCE_NOT_FOUND`.
+
+### 11.12. Bảng mã lỗi Flow 16
+| HTTP | `error.code` | Ý nghĩa & Hành động gợi ý cho FE |
 | :--- | :--- | :--- |
-| `403` | `ACCESS_DENIED` | Payer/người ngoài không phải chủ hồ sơ hoặc bác sĩ không được phân công/bị tạm dừng. |
+| `401` | `AUTH_REQUIRED` | Chưa đăng nhập / JWT hết hạn. |
+| `403` | `ACCESS_DENIED` | Payer/người ngoài không phải chủ hồ sơ, bệnh nhân gọi `/doctor/bookings`, hoặc bác sĩ không được phân công/bị tạm dừng. |
+| `404` | `RESOURCE_NOT_FOUND` | Không tìm thấy booking, packet đang mở để thu hồi, hoặc tài liệu đã công bố để tải. |
 | `409` | `SESSION_ENDED` | Phiên đã kết thúc, không thể rejoin phòng cũ. |
-| `409` | `RESOURCE_STATE_CONFLICT` | Booking chưa `CONFIRMED` hoặc ngoài khung giờ cho phép join (`LIVEKIT`). |
-| `422` | `VALIDATION_FAILED` | Sai `scopes`, thiếu `title`/`body`, hoặc sửa tài liệu đã công bố mà thiếu `amendment_reason`. |
+| `409` | `RESOURCE_STATE_CONFLICT` | Booking chưa `CONFIRMED`/`COMPLETED` (chia sẻ packet, join phòng, soạn/công bố tài liệu) hoặc ngoài khung giờ join (`LIVEKIT`). |
+| `422` | `VALIDATION_FAILED` | Sai `scopes`, thiếu `title`/`body`, quá độ dài ký tự, hoặc sửa tài liệu đã công bố mà thiếu `amendment_reason`. |
 | `503` | `ROOM_PROVIDER_NOT_CONFIGURED` | Bật `CONSULTATION_ROOM_PROVIDER=LIVEKIT` nhưng thiếu `LIVEKIT_URL`/`LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`. |

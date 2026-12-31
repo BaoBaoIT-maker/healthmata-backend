@@ -7,14 +7,44 @@
     { "key": "baseUrl", "value": "https://healthmata-api.onrender.com/api/v1" },
     { "key": "patientToken", "value": "" },
     { "key": "doctorToken", "value": "" },
-    { "key": "bookingId", "value": "" }
+    { "key": "bookingId", "value": "" },
+    { "key": "roomName", "value": "" }
   ],
   "item": [
     {
-      "name": "16.01 Patient Share Packet (s59 -> POP19)",
+      "name": "16.01 Negative - Patient Cannot Access Doctor Bookings (403)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('403 ACCESS_DENIED', () => {",
+        "  pm.response.to.have.status(403);",
+        "  pm.expect(pm.response.json().error.code).to.eql('ACCESS_DENIED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{patientToken}}" }],
+        "url": "{{baseUrl}}/doctor/bookings"
+      }
+    },
+    {
+      "name": "16.02 Doctor List Bookings (DOC03)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
-        "pm.test('Packet ACTIVE', () => pm.expect(pm.response.json().data.shared).to.eql(true));"
+        "const items = pm.response.json().data.items;",
+        "pm.test('Has assigned bookings', () => pm.expect(items.length).to.be.above(0));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{doctorToken}}" }],
+        "url": "{{baseUrl}}/doctor/bookings"
+      }
+    },
+    {
+      "name": "16.03 Patient Share Packet (s59 -> POP19)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Packet ACTIVE', () => pm.expect(d.shared).to.eql(true));",
+        "pm.test('Can revoke', () => pm.expect(d.can_revoke).to.eql(true));"
       ] } }],
       "request": {
         "method": "POST",
@@ -27,9 +57,10 @@
       }
     },
     {
-      "name": "16.02 Patient Get Packet (s59)",
+      "name": "16.04 Patient Get Packet (s59)",
       "event": [{ "listen": "test", "script": { "exec": [
-        "pm.test('200 OK', () => pm.response.to.have.status(200));"
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Shared true', () => pm.expect(pm.response.json().data.shared).to.eql(true));"
       ] } }],
       "request": {
         "method": "GET",
@@ -38,12 +69,28 @@
       }
     },
     {
-      "name": "16.03 Patient Join Room (s60 -> s61)",
+      "name": "16.05 Doctor Read Active Packet (DOC05)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
         "const d = pm.response.json().data;",
-        "pm.test('Has room token', () => pm.expect(d.token).to.be.a('string'));",
-        "pm.test('Role PATIENT', () => pm.expect(d.role).to.eql('PATIENT'));"
+        "pm.test('Doctor sees active packet', () => pm.expect(d.shared).to.eql(true));",
+        "pm.test('Doctor cannot revoke', () => pm.expect(d.can_revoke).to.eql(false));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{doctorToken}}" }],
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/packet"
+      }
+    },
+    {
+      "name": "16.06 Patient Join Room (s60 -> s61)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Has JWT room token', () => pm.expect(d.token.split('.').length).to.eql(3));",
+        "pm.test('Has ws_url', () => pm.expect(d.ws_url).to.match(/^wss:\\/\\//));",
+        "pm.test('Role PATIENT', () => pm.expect(d.role).to.eql('PATIENT'));",
+        "pm.collectionVariables.set('roomName', d.room_name);"
       ] } }],
       "request": {
         "method": "POST",
@@ -52,12 +99,28 @@
       }
     },
     {
-      "name": "16.04 Get Session 3-Layer Status (s62)",
+      "name": "16.07 Doctor Join Same Room (DOC06)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Role DOCTOR', () => pm.expect(d.role).to.eql('DOCTOR'));",
+        "pm.test('Exact same room_name', () => pm.expect(d.room_name).to.eql(pm.collectionVariables.get('roomName')));",
+        "pm.test('Has JWT room token', () => pm.expect(d.token.split('.').length).to.eql(3));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{doctorToken}}" }],
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/session/join"
+      }
+    },
+    {
+      "name": "16.08 Get Session 3-Layer Status (s62)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
         "const d = pm.response.json().data;",
         "pm.test('Session CONNECTED', () => pm.expect(d.session_status).to.eql('CONNECTED'));",
-        "pm.test('Service not auto-confirmed', () => pm.expect(d.service_confirmed).to.eql(false));"
+        "pm.test('Service not auto-confirmed', () => pm.expect(d.service_confirmed).to.eql(false));",
+        "pm.test('Active packet true', () => pm.expect(d.has_active_packet).to.eql(true));"
       ] } }],
       "request": {
         "method": "GET",
@@ -66,19 +129,21 @@
       }
     },
     {
-      "name": "16.05 End Session (s61 -> s62)",
+      "name": "16.09 End Session (s61 -> s62)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
-        "pm.test('Status ENDED', () => pm.expect(pm.response.json().data.session_status).to.eql('ENDED'));"
+        "const d = pm.response.json().data;",
+        "pm.test('Status ENDED', () => pm.expect(d.session_status).to.eql('ENDED'));",
+        "pm.test('Service still not auto-confirmed', () => pm.expect(d.service_confirmed).to.eql(false));"
       ] } }],
       "request": {
         "method": "POST",
-        "header": [{ "key": "Authorization", "value": "Bearer {{patientToken}}" }],
+        "header": [{ "key": "Authorization", "value": "Bearer {{doctorToken}}" }],
         "url": "{{baseUrl}}/bookings/{{bookingId}}/session/end"
       }
     },
     {
-      "name": "16.06 Negative - Rejoin Ended Session Blocked (409)",
+      "name": "16.10 Negative - Rejoin Ended Session Blocked (409)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('409 SESSION_ENDED', () => {",
         "  pm.response.to.have.status(409);",
@@ -92,10 +157,12 @@
       }
     },
     {
-      "name": "16.07 Patient Revoke Packet (POP19)",
+      "name": "16.11 Patient Revoke Packet (POP19 - No Snapshot Echo)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
-        "pm.test('Packet revoked', () => pm.expect(pm.response.json().data.shared).to.eql(false));"
+        "const d = pm.response.json().data;",
+        "pm.test('Packet revoked', () => pm.expect(d.shared).to.eql(false));",
+        "pm.test('Snapshot payload omitted', () => pm.expect(d.packet).to.be.undefined);"
       ] } }],
       "request": {
         "method": "DELETE",
@@ -104,20 +171,22 @@
       }
     },
     {
-      "name": "16.08 Doctor List Bookings (DOC03)",
+      "name": "16.12 Doctor Cannot See Revoked Packet (DOC05)",
       "event": [{ "listen": "test", "script": { "exec": [
-        "pm.test('200 OK', () => pm.response.to.have.status(200));"
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Shared false after revoke', () => pm.expect(pm.response.json().data.shared).to.eql(false));"
       ] } }],
       "request": {
         "method": "GET",
         "header": [{ "key": "Authorization", "value": "Bearer {{doctorToken}}" }],
-        "url": "{{baseUrl}}/doctor/bookings"
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/packet"
       }
     },
     {
-      "name": "16.09 Doctor Confirm Service (DOC07)",
+      "name": "16.13 Doctor Confirm Service Separately (DOC07)",
       "event": [{ "listen": "test", "script": { "exec": [
-        "pm.test('200 OK', () => pm.response.to.have.status(200));"
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Service confirmed true', () => pm.expect(pm.response.json().data.service_confirmed).to.eql(true));"
       ] } }],
       "request": {
         "method": "POST",
@@ -126,9 +195,44 @@
       }
     },
     {
-      "name": "16.10 Doctor Save Draft & Publish Document (DOC07 -> POP20)",
+      "name": "16.14 Doctor Save Draft Document (DOC07)",
       "event": [{ "listen": "test", "script": { "exec": [
-        "pm.test('200 OK', () => pm.response.to.have.status(200));"
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status DRAFT', () => pm.expect(pm.response.json().data.status).to.eql('DRAFT'));"
+      ] } }],
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{doctorToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"title\":\"Tóm tắt buổi tư vấn\",\"body\":\"Bản nháp chỉ bác sĩ xem được.\"}" },
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/document/draft"
+      }
+    },
+    {
+      "name": "16.15 Patient Cannot See Draft (s63)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Status NOT_PUBLISHED', () => pm.expect(d.status).to.eql('NOT_PUBLISHED'));",
+        "pm.test('Draft hidden from patient', () => pm.expect(d.draft).to.be.undefined);"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{patientToken}}" }],
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/document"
+      }
+    },
+    {
+      "name": "16.16 Doctor Publish Document v1 (DOC07 -> POP20)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Status PUBLISHED v1', () => {",
+        "  pm.expect(d.status).to.eql('PUBLISHED');",
+        "  pm.expect(d.published.version).to.eql(1);",
+        "});"
       ] } }],
       "request": {
         "method": "POST",
@@ -141,10 +245,50 @@
       }
     },
     {
-      "name": "16.11 Patient View & Download Published Document (s63)",
+      "name": "16.17 Negative - Amend Without Reason Blocked (422)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('422 VALIDATION_FAILED', () => {",
+        "  pm.response.to.have.status(422);",
+        "  pm.expect(pm.response.json().error.code).to.eql('VALIDATION_FAILED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{doctorToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"title\":\"Tóm tắt v2\",\"body\":\"Thiếu lý do hiệu chỉnh.\"}" },
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/document/publish"
+      }
+    },
+    {
+      "name": "16.18 Doctor Amend Document v2 (POP20)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
-        "pm.test('HTML content', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('text/html'));"
+        "const d = pm.response.json().data;",
+        "pm.test('Status AMENDED v2 with v1 preserved', () => {",
+        "  pm.expect(d.status).to.eql('AMENDED');",
+        "  pm.expect(d.published.version).to.eql(2);",
+        "  pm.expect(d.amendments.length).to.eql(1);",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{doctorToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"title\":\"Tóm tắt buổi tư vấn (Bổ sung)\",\"body\":\"Uống đủ 2L nước mỗi ngày và ghi huyết áp sáng/tối.\",\"amendment_reason\":\"Bổ sung hướng dẫn ghi huyết áp\"}" },
+        "url": "{{baseUrl}}/bookings/{{bookingId}}/document/publish"
+      }
+    },
+    {
+      "name": "16.19 Patient Download Published HTML Document (s63)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('HTML content', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('text/html'));",
+        "pm.test('Contains v2 text', () => pm.expect(pm.response.text()).to.include('2L'));"
       ] } }],
       "request": {
         "method": "GET",
