@@ -161,6 +161,74 @@ type WebhookResultResponse struct {
 	Result    string `json:"result"`
 }
 
+// --- Flow 16 DTOs ---
+
+// SharePacketRequest specifies which server-side source scopes to snapshot for the assigned doctor (s59 / POP19).
+type SharePacketRequest struct {
+	Scopes []string `json:"scopes"`
+}
+
+// PacketResponse exposes active packet status and snapshot for s59 & DOC05.
+type PacketResponse struct {
+	BookingID string              `json:"booking_id"`
+	Shared    bool                `json:"shared"`
+	CanRevoke bool                `json:"can_revoke"`
+	Packet    *ConsultationPacket `json:"packet,omitempty"`
+}
+
+// JoinSessionResponse returns the short-lived LiveKit or Sandbox room token after server Gate checks (s60/s61/DOC06).
+type JoinSessionResponse struct {
+	BookingID string               `json:"booking_id"`
+	RoomName  string               `json:"room_name"`
+	Channel   string               `json:"channel"`
+	WSURL     string               `json:"ws_url"`
+	Token     string               `json:"token"`
+	ExpiresAt time.Time            `json:"expires_at"`
+	Role      string               `json:"role"`
+	Session   *ConsultationSession `json:"session"`
+}
+
+// SessionStatusResponse exposes the 3 independent post-session layers on s62 (connection ≠ service ≠ document).
+type SessionStatusResponse struct {
+	BookingID                string               `json:"booking_id"`
+	BookingStatus            string               `json:"booking_status"`
+	SessionStatus            string               `json:"session_status"`
+	ServiceConfirmed         bool                 `json:"service_confirmed"`
+	DocumentStatus           string               `json:"document_status"` // NOT_PUBLISHED, PUBLISHED, AMENDED
+	PublishedDocumentVersion int                  `json:"published_document_version"`
+	HasActivePacket          bool                 `json:"has_active_packet"`
+	Session                  *ConsultationSession `json:"session,omitempty"`
+	ServerTime               time.Time            `json:"server_time"`
+}
+
+// SaveDocumentDraftRequest creates or updates the single mutable DRAFT for DOC07 (never visible to patient).
+type SaveDocumentDraftRequest struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+// PublishDocumentRequest publishes a draft or creates an immutable amendment (DOC07 / POP20).
+type PublishDocumentRequest struct {
+	Title           string `json:"title"`
+	Body            string `json:"body"`
+	AmendmentReason string `json:"amendment_reason"`
+}
+
+// DocumentResponse returns published document + amendments (and mutable draft ONLY for the assigned doctor).
+type DocumentResponse struct {
+	BookingID  string                 `json:"booking_id"`
+	Status     string                 `json:"status"` // NOT_PUBLISHED, DRAFT, PUBLISHED, AMENDED
+	Draft      *ConsultationDocument  `json:"draft,omitempty"`
+	Published  *ConsultationDocument  `json:"published,omitempty"`
+	Amendments []ConsultationDocument `json:"amendments"`
+}
+
+// DoctorBookingListResponse wraps DOC03 assigned consultations for the authenticated doctor.
+type DoctorBookingListResponse struct {
+	DoctorID string        `json:"doctor_id"`
+	Items    []BookingView `json:"items"`
+}
+
 func toBookingView(b Booking, paymentStatus string, nowUTC time.Time) BookingView {
 	if paymentStatus == "" {
 		paymentStatus = PaymentUnpaid

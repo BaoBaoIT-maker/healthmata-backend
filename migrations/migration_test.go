@@ -66,6 +66,8 @@ var expectedFiles = []string{
 	"000019_create_consultation_and_stripe.down.sql",
 	"000020_add_consultation_patient_profile_index.up.sql",
 	"000020_add_consultation_patient_profile_index.down.sql",
+	"000021_create_consultation_session_packet_doc.up.sql",
+	"000021_create_consultation_session_packet_doc.down.sql",
 }
 
 var expectedTables = []string{
@@ -105,6 +107,9 @@ var expectedTables = []string{
 	"doctors",
 	"consultation_bookings",
 	"booking_transactions",
+	"consultation_packets",
+	"consultation_sessions",
+	"consultation_documents",
 }
 
 var expectedIndexes = []string{
@@ -170,6 +175,10 @@ var expectedIndexes = []string{
 	"uq_booking_transactions_verified_charge",
 	"uq_booking_transactions_active_refund",
 	"idx_booking_transactions_booking_kind",
+	"uq_consultation_packets_booking_active",
+	"uq_consultation_packets_booking_version",
+	"uq_consultation_documents_booking_draft",
+	"uq_consultation_documents_booking_version",
 }
 
 // TestEmbeddedMigrationFiles verifies that all 5 up/down SQL pairs are present and non-empty.

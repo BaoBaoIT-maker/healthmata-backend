@@ -46,6 +46,30 @@ const (
 
 	CancelReasonAccountDeleted = "ACCOUNT_DELETED"
 
+	// Flow 16 — Packet, Session & Document constants
+	ScopeMedicine = "MEDICINE"
+	ScopeHealth   = "HEALTH"
+	ScopeReport   = "REPORT"
+
+	PacketActive  = "ACTIVE"
+	PacketRevoked = "REVOKED"
+
+	SessionWaiting   = "WAITING"
+	SessionConnected = "CONNECTED"
+	SessionEnded     = "ENDED"
+
+	DocNotPublished = "NOT_PUBLISHED"
+	DocDraft        = "DRAFT"
+	DocPublished    = "PUBLISHED"
+	DocAmended      = "AMENDED"
+
+	RolePatient        = "PATIENT"
+	RoleDoctor         = "DOCTOR"
+	RoleDisplayPatient = "Patient"
+
+	SandboxRoomAPIKey     = "healmata-sandbox-room"
+	SandboxRoomHMACDomain = "healmata-room-sandbox-v1"
+
 	ContextKeyUserID     = "userID"
 	HeaderIdempotencyKey = "Idempotency-Key"
 	HeaderStripeSig      = "Stripe-Signature"
@@ -76,6 +100,8 @@ type Booking struct {
 	ID                  string     `json:"booking_id"`
 	BookingCode         string     `json:"booking_code"`
 	DoctorID            string     `json:"doctor_id"`
+	DoctorAccountID     *string    `json:"-"`
+	DoctorStatus        string     `json:"-"`
 	DoctorName          string     `json:"doctor_name"`
 	DoctorTimezone      string     `json:"timezone"`
 	SlotDurationMinutes int        `json:"slot_duration_minutes"`
@@ -130,4 +156,59 @@ func CanModifyWithinCutoff(b Booking, nowUTC time.Time) bool {
 	}
 	cutoff := b.SlotStartAt.Add(-time.Duration(b.CancelCutoffHours) * time.Hour)
 	return !nowUTC.After(cutoff)
+}
+
+// ConsultationPacket represents a versioned server-captured preparation packet (consultation_packets, 3NF).
+type ConsultationPacket struct {
+	ID                string         `json:"packet_id"`
+	BookingID         string         `json:"booking_id"`
+	SharedByAccountID *string        `json:"shared_by_account_id,omitempty"`
+	Version           int            `json:"version"`
+	Scopes            []string       `json:"scopes"`
+	SnapshotData      map[string]any `json:"snapshot_data"`
+	Status            string         `json:"status"`
+	ExpiresAt         time.Time      `json:"expires_at"`
+	RevokedAt         *time.Time     `json:"revoked_at,omitempty"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+}
+
+// ConsultationSession represents the 1-to-1 consultation session & separate service confirmation (consultation_sessions).
+type ConsultationSession struct {
+	ID                         string     `json:"session_id"`
+	BookingID                  string     `json:"booking_id"`
+	Channel                    string     `json:"channel"`
+	RoomName                   string     `json:"room_name"`
+	Status                     string     `json:"status"`
+	PatientJoinedAt            *time.Time `json:"patient_joined_at,omitempty"`
+	DoctorJoinedAt             *time.Time `json:"doctor_joined_at,omitempty"`
+	EndedAt                    *time.Time `json:"ended_at,omitempty"`
+	EndedByAccountID           *string    `json:"ended_by_account_id,omitempty"`
+	ServiceConfirmedAt         *time.Time `json:"service_confirmed_at,omitempty"`
+	ServiceConfirmedByAccountID *string   `json:"service_confirmed_by_account_id,omitempty"`
+	Version                    int        `json:"version"`
+	CreatedAt                  time.Time  `json:"created_at"`
+	UpdatedAt                  time.Time  `json:"updated_at"`
+}
+
+// ConsultationDocument represents either a single mutable DRAFT or an immutable PUBLISHED version (consultation_documents).
+type ConsultationDocument struct {
+	ID              string     `json:"document_id"`
+	BookingID       string     `json:"booking_id"`
+	AuthorAccountID *string    `json:"author_account_id,omitempty"`
+	Status          string     `json:"status"`
+	Version         *int       `json:"version,omitempty"`
+	Title           string     `json:"title"`
+	Body            string     `json:"body"`
+	AmendmentReason string     `json:"amendment_reason,omitempty"`
+	PublishedAt     *time.Time `json:"published_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+// SessionSummary aggregates the 3 independent post-session layers for s56 / s62 in a single DB query.
+type SessionSummary struct {
+	Session                  *ConsultationSession
+	PublishedDocumentVersion int
+	HasActivePacket          bool
 }

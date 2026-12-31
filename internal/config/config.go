@@ -45,9 +45,17 @@ const (
 	EnvStripeWebhookSecret = "STRIPE_WEBHOOK_SECRET"
 	EnvStripeAPIBaseURL    = "STRIPE_API_BASE_URL"
 
+	EnvConsultationRoomProvider = "CONSULTATION_ROOM_PROVIDER"
+	EnvLiveKitURL               = "LIVEKIT_URL"
+	EnvLiveKitAPIKey            = "LIVEKIT_API_KEY"
+	EnvLiveKitAPISecret         = "LIVEKIT_API_SECRET"
+
 	DefaultPaymentGateway   = "SANDBOX"
 	PaymentGatewayStripe    = "STRIPE"
 	DefaultStripeAPIBaseURL = "https://api.stripe.com"
+
+	DefaultRoomProvider = "SANDBOX"
+	RoomProviderLiveKit = "LIVEKIT"
 
 	DefaultPort          = "8080"
 	DefaultAPIPrefix     = "/api/v1"
@@ -182,6 +190,21 @@ const (
 	ConsultationBookingCodePrefix      = "HM-"
 	ConsultationPaymentRefPrefix       = "PAY-"
 	ConsultationRefundRefPrefix        = "REF-"
+
+	// Flow 16 packet, live room session & post-consultation document bounds
+	ConsultationRoomNamePrefix             = "hm-room-"
+	ConsultationSandboxRoomURLBase         = "wss://sandbox.healmata.local/rooms/"
+	ConsultationJoinTokenTTL               = 15 * time.Minute
+	ConsultationJoinEarlyWindow            = 15 * time.Minute
+	ConsultationJoinLateWindow             = 30 * time.Minute
+	ConsultationPacketExpiryAfterSlot      = 24 * time.Hour
+	ConsultationPacketHealthDays           = 7
+	ConsultationPacketMedLimit             = 50
+	ConsultationPacketHealthLimit          = 100
+	ConsultationPacketReportLimit          = 3
+	ConsultationDocMaxTitleRunes           = 200
+	ConsultationDocMaxBodyRunes            = 10000
+	ConsultationDocMaxAmendmentReasonRunes = 500
 
 	// Flow 13 billing bounds and canonical feature codes
 	BillingOfferCacheTTL            = 60 * time.Second
@@ -443,7 +466,15 @@ type PaymentConfig struct {
 	StripeAPIBaseURL    string
 }
 
-// Config holds server, API, database, OAuth, mail, AI, billing, and payment configuration loaded from environment variables.
+// RoomConfig holds Flow 16 1-to-1 consultation video room settings (Sandbox or LiveKit).
+type RoomConfig struct {
+	Provider         string
+	LiveKitURL       string
+	LiveKitAPIKey    string
+	LiveKitAPISecret string
+}
+
+// Config holds server, API, database, OAuth, mail, AI, billing, payment, and room configuration loaded from environment variables.
 type Config struct {
 	Port             string
 	APIPrefix        string
@@ -456,6 +487,7 @@ type Config struct {
 	Gemini           GeminiConfig
 	Billing          BillingConfig
 	Payment          PaymentConfig
+	Room             RoomConfig
 }
 
 // Load populates environment variables from .env (if present) and returns Config.
@@ -525,6 +557,11 @@ func Load() Config {
 		stripeBaseURL = DefaultStripeAPIBaseURL
 	}
 
+	roomProvider := strings.ToUpper(strings.TrimSpace(os.Getenv(EnvConsultationRoomProvider)))
+	if roomProvider == "" {
+		roomProvider = DefaultRoomProvider
+	}
+
 	return Config{
 		Port:             port,
 		APIPrefix:        apiPrefix,
@@ -564,6 +601,12 @@ func Load() Config {
 			StripeSecretKey:     strings.TrimSpace(os.Getenv(EnvStripeSecretKey)),
 			StripeWebhookSecret: strings.TrimSpace(os.Getenv(EnvStripeWebhookSecret)),
 			StripeAPIBaseURL:    stripeBaseURL,
+		},
+		Room: RoomConfig{
+			Provider:         roomProvider,
+			LiveKitURL:       strings.TrimSpace(os.Getenv(EnvLiveKitURL)),
+			LiveKitAPIKey:    strings.TrimSpace(os.Getenv(EnvLiveKitAPIKey)),
+			LiveKitAPISecret: strings.TrimSpace(os.Getenv(EnvLiveKitAPISecret)),
 		},
 	}
 }

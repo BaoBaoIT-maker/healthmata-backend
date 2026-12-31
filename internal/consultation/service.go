@@ -38,21 +38,45 @@ type Service interface {
 	CancelBooking(ctx context.Context, actorID, bookingID, idempotencyKey string, req CancelBookingRequest) (*BookingActionResponse, error)
 	RequestRefund(ctx context.Context, actorID, bookingID string, req RequestRefundRequest) (*BookingActionResponse, error)
 	GetRefund(ctx context.Context, actorID, bookingID string, advanceSandbox bool) (*RefundView, error)
+
+	// Flow 16 — Packets, 1-to-1 Video Sessions, Service Confirmation & Documents
+	ListDoctorBookings(ctx context.Context, actorID string, limit int) (*DoctorBookingListResponse, error)
+	SharePacket(ctx context.Context, actorID, bookingID string, req SharePacketRequest) (*PacketResponse, error)
+	GetPacket(ctx context.Context, actorID, bookingID string) (*PacketResponse, error)
+	RevokePacket(ctx context.Context, actorID, bookingID string) (*PacketResponse, error)
+	JoinSession(ctx context.Context, actorID, bookingID string) (*JoinSessionResponse, error)
+	GetSessionStatus(ctx context.Context, actorID, bookingID string) (*SessionStatusResponse, error)
+	EndSession(ctx context.Context, actorID, bookingID string) (*SessionStatusResponse, error)
+	ConfirmService(ctx context.Context, actorID, bookingID string) (*SessionStatusResponse, error)
+	SaveDocumentDraft(ctx context.Context, actorID, bookingID string, req SaveDocumentDraftRequest) (*DocumentResponse, error)
+	PublishDocument(ctx context.Context, actorID, bookingID string, req PublishDocumentRequest) (*DocumentResponse, error)
+	GetDocument(ctx context.Context, actorID, bookingID string) (*DocumentResponse, error)
+	DownloadDocumentHTML(ctx context.Context, actorID, bookingID string) (filename string, htmlBody string, err error)
 }
 
 type serviceImpl struct {
 	repo    Repository
 	author  authz.ProfileAuthorizer
 	gateway PaymentGateway
+	room    RoomProvider
 	nowFn   func() time.Time
 }
 
-// NewService constructs a consultation Service.
+// NewService constructs a consultation Service with default SandboxRoomProvider.
 func NewService(repo Repository, author authz.ProfileAuthorizer, gateway PaymentGateway) Service {
+	return NewServiceWithRoom(repo, author, gateway, NewSandboxRoomProvider(""))
+}
+
+// NewServiceWithRoom constructs a consultation Service with an explicit RoomProvider (LiveKit or Sandbox).
+func NewServiceWithRoom(repo Repository, author authz.ProfileAuthorizer, gateway PaymentGateway, room RoomProvider) Service {
+	if room == nil {
+		room = NewSandboxRoomProvider("")
+	}
 	return &serviceImpl{
 		repo:    repo,
 		author:  author,
 		gateway: gateway,
+		room:    room,
 		nowFn:   func() time.Time { return time.Now().UTC() },
 	}
 }

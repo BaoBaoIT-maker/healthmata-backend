@@ -17,10 +17,12 @@ var (
 	ErrOperationKeyReused  = errors.New("idempotency key reused with different payload")
 	ErrGatewayUnconfigured = errors.New("payment gateway is not configured on this server")
 	ErrInvalidSignature    = errors.New("payment webhook signature verification failed")
+	ErrSessionEnded        = errors.New("consultation session has already ended")
+	ErrRoomUnconfigured    = errors.New("video room provider is not configured on this server")
 	ErrInternalError       = errors.New("internal server error")
 )
 
-// ErrorCode is the canonical error code for Flows 14 & 15.
+// ErrorCode is the canonical error code for Flows 14, 15 & 16.
 type ErrorCode string
 
 const (
@@ -33,7 +35,9 @@ const (
 	VERSION_CONFLICT               ErrorCode = "VERSION_CONFLICT"
 	RESOURCE_STATE_CONFLICT        ErrorCode = "RESOURCE_STATE_CONFLICT"
 	OPERATION_KEY_REUSED           ErrorCode = "OPERATION_KEY_REUSED"
+	SESSION_ENDED                  ErrorCode = "SESSION_ENDED"
 	PAYMENT_GATEWAY_NOT_CONFIGURED ErrorCode = "PAYMENT_GATEWAY_NOT_CONFIGURED"
+	ROOM_PROVIDER_NOT_CONFIGURED   ErrorCode = "ROOM_PROVIDER_NOT_CONFIGURED"
 	INVALID_PAYMENT_SIGNATURE      ErrorCode = "INVALID_PAYMENT_SIGNATURE"
 	INTERNAL_ERROR                 ErrorCode = "INTERNAL_ERROR"
 
@@ -50,7 +54,9 @@ var errorHTTPStatusMap = map[ErrorCode]int{
 	VERSION_CONFLICT:               http.StatusConflict,
 	RESOURCE_STATE_CONFLICT:        http.StatusConflict,
 	OPERATION_KEY_REUSED:           http.StatusConflict,
+	SESSION_ENDED:                  http.StatusConflict,
 	PAYMENT_GATEWAY_NOT_CONFIGURED: http.StatusServiceUnavailable,
+	ROOM_PROVIDER_NOT_CONFIGURED:   http.StatusServiceUnavailable,
 	INVALID_PAYMENT_SIGNATURE:      http.StatusUnauthorized,
 	INTERNAL_ERROR:                 http.StatusInternalServerError,
 }
@@ -74,8 +80,12 @@ func FromError(err error) (ErrorCode, int) {
 		return RESOURCE_STATE_CONFLICT, errorHTTPStatusMap[RESOURCE_STATE_CONFLICT]
 	case errors.Is(err, ErrOperationKeyReused):
 		return OPERATION_KEY_REUSED, errorHTTPStatusMap[OPERATION_KEY_REUSED]
+	case errors.Is(err, ErrSessionEnded):
+		return SESSION_ENDED, errorHTTPStatusMap[SESSION_ENDED]
 	case errors.Is(err, ErrGatewayUnconfigured):
 		return PAYMENT_GATEWAY_NOT_CONFIGURED, errorHTTPStatusMap[PAYMENT_GATEWAY_NOT_CONFIGURED]
+	case errors.Is(err, ErrRoomUnconfigured):
+		return ROOM_PROVIDER_NOT_CONFIGURED, errorHTTPStatusMap[ROOM_PROVIDER_NOT_CONFIGURED]
 	case errors.Is(err, ErrInvalidSignature):
 		return INVALID_PAYMENT_SIGNATURE, errorHTTPStatusMap[INVALID_PAYMENT_SIGNATURE]
 	case errors.Is(err, ErrValidationFailed):

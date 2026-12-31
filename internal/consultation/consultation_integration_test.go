@@ -229,3 +229,103 @@ func TestPostgreSQL_ConsultationFlow14_15_Integration(t *testing.T) {
 		t.Fatalf("expected future CONFIRMED -> CANCELED and NULL booker, got status=%s bookerValid=%v", confSt, confBooker.Valid)
 	}
 }
+
+func TestPostgreSQL_ConsultationFlow16_Integration(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	ownerID := id.NewUUID()
+	profileID := id.NewUUID()
+	bookingID := id.NewUUID()
+	docID := "d0000000-0000-4000-8000-000000000001"
+	nowUTC := time.Now().UTC()
+	slot1 := nowUTC.Truncate(time.Hour).Add(72 * time.Hour)
+
+	t.Cleanup(func() {
+		cc, cancelClean := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancelClean()
+		_, _ = db.ExecContext(cc, `DELETE FROM consultation_documents WHERE booking_id = $1::uuid`, bookingID)
+		_, _ = db.ExecContext(cc, `DELETE FROM consultation_sessions WHERE booking_id = $1::uuid`, bookingID)
+		_, _ = db.ExecContext(cc, `DELETE FROM consultation_packets WHERE booking_id = $1::uuid`, bookingID)
+		_, _ = db.ExecContext(cc, `DELETE FROM booking_transactions WHERE booking_id = $1::uuid`, bookingID)
+		_, _ = db.ExecContext(cc, `DELETE FROM consultation_bookings WHERE id = $1::uuid`, bookingID)
+		_, _ = db.ExecContext(cc, `DELETE FROM profiles WHERE id = $1::uuid`, profileID)
+		_, _ = db.ExecContext(cc, `DELETE FROM users WHERE id = $1::uuid`, ownerID)
+	})
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO users (id, full_name, email, status, email_verified_at, first_setup_completed) VALUES ($1::uuid, 'IT F16 Owner', $2, 'active', $3, TRUE)`, ownerID, "it-f16-"+ownerID[:8]+"@example.com", nowUTC); err != nil {
+		t.Fatalf("insert owner: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO profiles (id, owner_account_id, display_name, timezone) VALUES ($1::uuid, $2::uuid, 'IT F16 Profile', 'UTC')`, profileID, ownerID); err != nil {
+		t.Fatalf("insert profile: %v", err)
+	}
+
+	repo := consultation.NewRepository(db)
+	if _, err := repo.CreateHoldTx(ctx, consultation.Booking{
+		ID: bookingID, BookingCode: "HM-F16-" + bookingID[:6], DoctorID: docID,
+		PatientProfileID: &profileID, BookerAccountID: &ownerID,
+		SlotStartAt: slot1, SlotEndAt: slot1.Add(30 * time.Minute),
+		HoldExpiresAt: nowUTC.Add(5 * time.Minute), QuoteAmountMinor: 240000, Currency: "VND", CancelCutoffHours: 2,
+	}, "it-f16-"+bookingID[:8], "hash-f16", nowUTC); err != nil {
+		t.Fatalf("CreateHoldTx: %v", err)
+	}
+	ref := "PAY-F16-" + bookingID[:8]
+	if _, _, _, err := repo.CreateOrGetPendingChargeTx(ctx, ownerID, bookingID, ref, nowUTC); err != nil {
+		t.Fatalf("CreateOrGetPendingChargeTx: %v", err)
+	}
+	if _, err := repo.ApplyPaymentVerifiedTx(ctx, ref, "pi_f16_1", 240000, false, nowUTC); err != nil {
+		t.Fatalf("ApplyPaymentVerifiedTx: %v", err)
+	}
+
+	// 1. Share & revoke packet (server captures snapshot)
+	p, err := repo.SharePacketTx(ctx, bookingID, ownerID, []string{consultation.ScopeMedicine, consultation.ScopeHealth}, nowUTC)
+	if err != nil || p.Version != 1 || p.Status != consultation.PacketActive {
+		t.Fatalf("SharePacketTx failed: %+v err=%v", p, err)
+	}
+	if _, err := repo.RevokePacketTx(ctx, bookingID, ownerID, nowUTC); err != nil {
+		t.Fatalf("RevokePacketTx failed: %v", err)
+	}
+	active, err := repo.GetActivePacket(ctx, bookingID, nowUTC)
+	if err != nil || active != nil {
+		t.Fatalf("expected nil active packet after revoke, got %+v err=%v", active, err)
+	}
+
+	// 2. Join -> End -> Rejoin rejected -> ConfirmService separate
+	sess, err := repo.UpsertSessionOnJoinTx(ctx, bookingID, "SANDBOX", "hm-room-"+bookingID+"-v2", consultation.RolePatient, nowUTC)
+	if err != nil || sess.Status != consultation.SessionConnected {
+		t.Fatalf("UpsertSessionOnJoinTx failed: %+v err=%v", sess, err)
+	}
+	if _, err := repo.EndSessionTx(ctx, bookingID, ownerID, nowUTC); err != nil {
+		t.Fatalf("EndSessionTx failed: %v", err)
+	}
+	if _, err := repo.UpsertSessionOnJoinTx(ctx, bookingID, "SANDBOX", "hm-room-"+bookingID+"-v2", consultation.RolePatient, nowUTC); !errors.Is(err, consultation.ErrSessionEnded) {
+		t.Fatalf("expected ErrSessionEnded on rejoin, got %v", err)
+	}
+	conf, err := repo.ConfirmServiceTx(ctx, bookingID, ownerID, nowUTC)
+	if err != nil || conf.ServiceConfirmedAt == nil {
+		t.Fatalf("ConfirmServiceTx failed: %+v err=%v", conf, err)
+	}
+
+	// 3. Draft -> Publish v1 -> Amend v2 (requires reason)
+	if _, err := repo.UpsertDocumentDraftTx(ctx, bookingID, ownerID, "IT Summary", "Draft body", nowUTC); err != nil {
+		t.Fatalf("UpsertDocumentDraftTx failed: %v", err)
+	}
+	patDocs, err := repo.ListBookingDocuments(ctx, bookingID, false)
+	if err != nil || len(patDocs) != 0 {
+		t.Fatalf("expected 0 published docs before publish, got %d err=%v", len(patDocs), err)
+	}
+	if _, err := repo.PublishDocumentTx(ctx, bookingID, ownerID, "", "", "", nowUTC); err != nil {
+		t.Fatalf("PublishDocumentTx v1 failed: %v", err)
+	}
+	if _, err := repo.PublishDocumentTx(ctx, bookingID, ownerID, "IT Summary v2", "Amended body", "", nowUTC); !errors.Is(err, consultation.ErrValidationFailed) {
+		t.Fatalf("expected amendment_reason validation error, got %v", err)
+	}
+	if _, err := repo.PublishDocumentTx(ctx, bookingID, ownerID, "IT Summary v2", "Amended body", "Updated note", nowUTC); err != nil {
+		t.Fatalf("PublishDocumentTx v2 failed: %v", err)
+	}
+	allPub, err := repo.ListBookingDocuments(ctx, bookingID, false)
+	if err != nil || len(allPub) != 2 || *allPub[0].Version != 2 || *allPub[1].Version != 1 {
+		t.Fatalf("expected [v2, v1] published docs, got %+v err=%v", allPub, err)
+	}
+}

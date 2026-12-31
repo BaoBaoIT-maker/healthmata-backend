@@ -1,6 +1,7 @@
 package consultation
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -196,4 +197,131 @@ func (h *Handler) GetRefund(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) ListDoctorBookings(c *gin.Context) {
+	limit := 0
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	out, err := h.svc.ListDoctorBookings(c.Request.Context(), c.GetString(ContextKeyUserID), limit)
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) SharePacket(c *gin.Context) {
+	var req SharePacketRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ValidationError(c, string(VALIDATION_FAILED), "invalid JSON body", nil)
+		return
+	}
+	out, err := h.svc.SharePacket(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"), req)
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) GetPacket(c *gin.Context) {
+	out, err := h.svc.GetPacket(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) RevokePacket(c *gin.Context) {
+	out, err := h.svc.RevokePacket(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) JoinSession(c *gin.Context) {
+	out, err := h.svc.JoinSession(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) GetSessionStatus(c *gin.Context) {
+	out, err := h.svc.GetSessionStatus(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) EndSession(c *gin.Context) {
+	out, err := h.svc.EndSession(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) ConfirmService(c *gin.Context) {
+	out, err := h.svc.ConfirmService(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) SaveDocumentDraft(c *gin.Context) {
+	var req SaveDocumentDraftRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ValidationError(c, string(VALIDATION_FAILED), "invalid JSON body", nil)
+		return
+	}
+	out, err := h.svc.SaveDocumentDraft(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"), req)
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) PublishDocument(c *gin.Context) {
+	var req PublishDocumentRequest
+	_ = c.ShouldBindJSON(&req)
+	out, err := h.svc.PublishDocument(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"), req)
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) GetDocument(c *gin.Context) {
+	out, err := h.svc.GetDocument(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, response.DefaultMessageSuccess, out)
+}
+
+func (h *Handler) DownloadDocumentHTML(c *gin.Context) {
+	filename, body, err := h.svc.DownloadDocumentHTML(c.Request.Context(), c.GetString(ContextKeyUserID), c.Param("bookingId"))
+	if err != nil {
+		writeConsultationError(c, err)
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(body))
 }

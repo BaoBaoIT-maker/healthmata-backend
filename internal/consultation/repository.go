@@ -27,6 +27,7 @@ type Repository interface {
 	ListOccupiedSlotStarts(ctx context.Context, doctorID string, startUTC, endUTC, nowUTC time.Time) ([]time.Time, error)
 
 	CreateHoldTx(ctx context.Context, booking Booking, idempotencyKey, payloadHash string, nowUTC time.Time) (*BookingActionResponse, error)
+	GetBookingAccess(ctx context.Context, bookingID string) (*Booking, error)
 	GetBookingDetail(ctx context.Context, bookingID string) (*Booking, string, *BookingTransaction, error)
 	ListBookingsByBooker(ctx context.Context, actorID string, limit int, nowUTC time.Time) ([]BookingView, error)
 
@@ -41,6 +42,23 @@ type Repository interface {
 	CancelBookingTx(ctx context.Context, actorID, bookingID, reason string, expectedVersion int, idempotencyKey, payloadHash string, nowUTC time.Time) (*BookingActionResponse, error)
 	RequestRefundForUnconfirmedTx(ctx context.Context, actorID, bookingID, reason string, nowUTC time.Time) (*BookingActionResponse, error)
 	PollOrAdvanceRefundTx(ctx context.Context, actorID, bookingID string, advanceSandbox bool, nowUTC time.Time) (*RefundView, error)
+
+	// Flow 16 — Doctor directory, packets, live sessions & post-consultation documents
+	GetDoctorByAccountID(ctx context.Context, accountID string) (*Doctor, error)
+	ListDoctorBookings(ctx context.Context, doctorID string, limit int, nowUTC time.Time) ([]BookingView, error)
+
+	SharePacketTx(ctx context.Context, bookingID, actorID string, scopes []string, nowUTC time.Time) (*ConsultationPacket, error)
+	GetActivePacket(ctx context.Context, bookingID string, nowUTC time.Time) (*ConsultationPacket, error)
+	RevokePacketTx(ctx context.Context, bookingID, actorID string, nowUTC time.Time) (*ConsultationPacket, error)
+
+	UpsertSessionOnJoinTx(ctx context.Context, bookingID, channel, roomName, role string, nowUTC time.Time) (*ConsultationSession, error)
+	GetSessionSummary(ctx context.Context, bookingID string, nowUTC time.Time) (*SessionSummary, error)
+	EndSessionTx(ctx context.Context, bookingID, actorID string, nowUTC time.Time) (*ConsultationSession, error)
+	ConfirmServiceTx(ctx context.Context, bookingID, actorID string, nowUTC time.Time) (*ConsultationSession, error)
+
+	UpsertDocumentDraftTx(ctx context.Context, bookingID, authorID, title, body string, nowUTC time.Time) (*ConsultationDocument, error)
+	PublishDocumentTx(ctx context.Context, bookingID, authorID, title, body, amendmentReason string, nowUTC time.Time) (*ConsultationDocument, error)
+	ListBookingDocuments(ctx context.Context, bookingID string, includeDraft bool) ([]ConsultationDocument, error)
 }
 
 type pgRepository struct {
@@ -200,7 +218,7 @@ func (r *pgRepository) ListOccupiedSlotStarts(ctx context.Context, doctorID stri
 }
 
 const bookingCols = `
-	b.id, b.booking_code, b.doctor_id, d.full_name, d.timezone, d.slot_duration_minutes,
+	b.id, b.booking_code, b.doctor_id, d.account_id::text, d.status, d.full_name, d.timezone, d.slot_duration_minutes,
 	b.patient_profile_id::text, p.owner_account_id::text, b.booker_account_id::text,
 	b.slot_start_at, b.slot_end_at, b.reason, b.status, b.hold_expires_at,
 	b.quote_amount_minor, b.platform_fee_minor, b.currency, b.cancel_cutoff_hours,
@@ -210,12 +228,12 @@ const bookingCols = `
 
 func scanBooking(row interface{ Scan(...any) error }) (Booking, error) {
 	var (
-		b                           Booking
-		patient, pOwner, booker, cBy sql.NullString
-		resolvedAt                  sql.NullTime
+		b                                   Booking
+		docAcc, patient, pOwner, booker, cBy sql.NullString
+		resolvedAt                          sql.NullTime
 	)
 	if err := row.Scan(
-		&b.ID, &b.BookingCode, &b.DoctorID, &b.DoctorName, &b.DoctorTimezone, &b.SlotDurationMinutes,
+		&b.ID, &b.BookingCode, &b.DoctorID, &docAcc, &b.DoctorStatus, &b.DoctorName, &b.DoctorTimezone, &b.SlotDurationMinutes,
 		&patient, &pOwner, &booker,
 		&b.SlotStartAt, &b.SlotEndAt, &b.Reason, &b.Status, &b.HoldExpiresAt,
 		&b.QuoteAmountMinor, &b.PlatformFeeMinor, &b.Currency, &b.CancelCutoffHours,
@@ -223,6 +241,10 @@ func scanBooking(row interface{ Scan(...any) error }) (Booking, error) {
 		&b.Version, &b.CreatedAt, &b.UpdatedAt,
 	); err != nil {
 		return b, err
+	}
+	if docAcc.Valid {
+		v := docAcc.String
+		b.DoctorAccountID = &v
 	}
 	if patient.Valid {
 		v := patient.String
@@ -245,6 +267,51 @@ func scanBooking(row interface{ Scan(...any) error }) (Booking, error) {
 		b.CanceledByAccountID = &v
 	}
 	return b, nil
+}
+
+// scanBookingRows scans a booking JOIN doctors LEFT JOIN profiles query with trailing pay_status (DRY helper).
+func scanBookingRows(rows *sql.Rows, nowUTC time.Time) ([]BookingView, error) {
+	out := make([]BookingView, 0)
+	for rows.Next() {
+		var (
+			b                                   Booking
+			docAcc, patient, pOwner, booker, cBy sql.NullString
+			resolvedAt                          sql.NullTime
+			payStatus                           string
+		)
+		if err := rows.Scan(
+			&b.ID, &b.BookingCode, &b.DoctorID, &docAcc, &b.DoctorStatus, &b.DoctorName, &b.DoctorTimezone, &b.SlotDurationMinutes,
+			&patient, &pOwner, &booker,
+			&b.SlotStartAt, &b.SlotEndAt, &b.Reason, &b.Status, &b.HoldExpiresAt,
+			&b.QuoteAmountMinor, &b.PlatformFeeMinor, &b.Currency, &b.CancelCutoffHours,
+			&resolvedAt, &cBy, &b.CancelReason,
+			&b.Version, &b.CreatedAt, &b.UpdatedAt, &payStatus,
+		); err != nil {
+			return nil, err
+		}
+		if docAcc.Valid {
+			v := docAcc.String
+			b.DoctorAccountID = &v
+		}
+		if patient.Valid {
+			v := patient.String
+			b.PatientProfileID = &v
+		}
+		if pOwner.Valid {
+			v := pOwner.String
+			b.PatientOwnerID = &v
+		}
+		if booker.Valid {
+			v := booker.String
+			b.BookerAccountID = &v
+		}
+		if resolvedAt.Valid {
+			v := resolvedAt.Time
+			b.ResolvedAt = &v
+		}
+		out = append(out, toBookingView(b, payStatus, nowUTC))
+	}
+	return out, rows.Err()
 }
 
 func scanBookingTx(row interface{ Scan(...any) error }) (BookingTransaction, error) {
@@ -386,6 +453,24 @@ func (r *pgRepository) CreateHoldTx(ctx context.Context, booking Booking, idempo
 	return resp, nil
 }
 
+// GetBookingAccess performs a single PK JOIN query to verify booking state and participant access (zero tx table scans).
+func (r *pgRepository) GetBookingAccess(ctx context.Context, bookingID string) (*Booking, error) {
+	b, err := scanBooking(r.db.QueryRowContext(ctx, `
+		SELECT `+bookingCols+`
+		FROM consultation_bookings b
+		JOIN doctors d ON d.id = b.doctor_id
+		LEFT JOIN profiles p ON p.id = b.patient_profile_id
+		WHERE b.id = $1::uuid
+	`, bookingID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get booking access: %w", err)
+	}
+	return &b, nil
+}
+
 func (r *pgRepository) GetBookingDetail(ctx context.Context, bookingID string) (*Booking, string, *BookingTransaction, error) {
 	b, err := scanBooking(r.db.QueryRowContext(ctx, `
 		SELECT `+bookingCols+`
@@ -437,44 +522,7 @@ func (r *pgRepository) ListBookingsByBooker(ctx context.Context, actorID string,
 		return nil, fmt.Errorf("list bookings: %w", err)
 	}
 	defer rows.Close()
-
-	out := make([]BookingView, 0)
-	for rows.Next() {
-		var (
-			b                            Booking
-			patient, pOwner, booker, cBy sql.NullString
-			resolvedAt                   sql.NullTime
-			payStatus                    string
-		)
-		if err := rows.Scan(
-			&b.ID, &b.BookingCode, &b.DoctorID, &b.DoctorName, &b.DoctorTimezone, &b.SlotDurationMinutes,
-			&patient, &pOwner, &booker,
-			&b.SlotStartAt, &b.SlotEndAt, &b.Reason, &b.Status, &b.HoldExpiresAt,
-			&b.QuoteAmountMinor, &b.PlatformFeeMinor, &b.Currency, &b.CancelCutoffHours,
-			&resolvedAt, &cBy, &b.CancelReason,
-			&b.Version, &b.CreatedAt, &b.UpdatedAt, &payStatus,
-		); err != nil {
-			return nil, err
-		}
-		if patient.Valid {
-			v := patient.String
-			b.PatientProfileID = &v
-		}
-		if pOwner.Valid {
-			v := pOwner.String
-			b.PatientOwnerID = &v
-		}
-		if booker.Valid {
-			v := booker.String
-			b.BookerAccountID = &v
-		}
-		if resolvedAt.Valid {
-			v := resolvedAt.Time
-			b.ResolvedAt = &v
-		}
-		out = append(out, toBookingView(b, payStatus, nowUTC))
-	}
-	return out, rows.Err()
+	return scanBookingRows(rows, nowUTC)
 }
 
 func (r *pgRepository) CreateOrGetPendingChargeTx(ctx context.Context, actorID, bookingID, refCode string, nowUTC time.Time) (*Booking, *BookingTransaction, bool, error) {
@@ -754,6 +802,15 @@ func (r *pgRepository) RescheduleBookingTx(ctx context.Context, actorID, booking
 		return nil, fmt.Errorf("reschedule booking: %w", err)
 	}
 
+	// Keep active Flow 16 packet expiry aligned with rescheduled slot end.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_packets
+		SET expires_at = $2, updated_at = $3
+		WHERE booking_id = $1::uuid AND status = $4
+	`, b.ID, newEnd.Add(config.ConsultationPacketExpiryAfterSlot), nowUTC, PacketActive); err != nil {
+		return nil, fmt.Errorf("sync packet expiry on reschedule: %w", err)
+	}
+
 	payStatus := chargeStatusForBookingTx(ctx, tx, b.ID)
 	opID := strings.TrimSpace(idempotencyKey)
 	if opID == "" {
@@ -818,6 +875,22 @@ func (r *pgRepository) CancelBookingTx(ctx context.Context, actorID, bookingID, 
 		WHERE id = $1::uuid
 	`, b.ID, b.Status, nowUTC, actorID, reason, b.Version); err != nil {
 		return nil, fmt.Errorf("cancel booking: %w", err)
+	}
+
+	// Revoke any active Flow 16 packet and close any open session atomically with booking cancellation.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_packets
+		SET status = $2, revoked_at = $3, updated_at = $3
+		WHERE booking_id = $1::uuid AND status = $4
+	`, b.ID, PacketRevoked, nowUTC, PacketActive); err != nil {
+		return nil, fmt.Errorf("revoke packet on cancel: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_sessions
+		SET status = $2, ended_at = COALESCE(ended_at, $3), ended_by_account_id = COALESCE(ended_by_account_id, $4::uuid), version = version + 1, updated_at = $3
+		WHERE booking_id = $1::uuid AND status <> $2
+	`, b.ID, SessionEnded, nowUTC, actorID); err != nil {
+		return nil, fmt.Errorf("end session on cancel: %w", err)
 	}
 
 	var refundView *RefundView
@@ -1003,6 +1076,44 @@ func OnAccountLockedTx(ctx context.Context, tx *sql.Tx, accountID string, nowUTC
 		WHERE booker_account_id = $1::uuid OR canceled_by_account_id = $1::uuid
 	`, accountID, nowUTC); err != nil {
 		return fmt.Errorf("anonymize bookings on account lock: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_packets
+		SET status = $2, revoked_at = COALESCE(revoked_at, $3), shared_by_account_id = NULL, updated_at = $3
+		WHERE shared_by_account_id = $1::uuid AND status = $4
+	`, accountID, PacketRevoked, nowUTC, PacketActive); err != nil {
+		return fmt.Errorf("revoke packets on account lock: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_packets
+		SET shared_by_account_id = NULL, updated_at = $2
+		WHERE shared_by_account_id = $1::uuid
+	`, accountID, nowUTC); err != nil {
+		return fmt.Errorf("anonymize packets on account lock: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_sessions s
+		SET status = $1, ended_at = COALESCE(s.ended_at, $2), updated_at = $2
+		FROM consultation_bookings b
+		WHERE s.booking_id = b.id AND b.status = $3 AND s.status <> $1
+	`, SessionEnded, nowUTC, StatusCanceled); err != nil {
+		return fmt.Errorf("end canceled booking sessions on account lock: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_sessions
+		SET ended_by_account_id = CASE WHEN ended_by_account_id = $1::uuid THEN NULL ELSE ended_by_account_id END,
+			service_confirmed_by_account_id = CASE WHEN service_confirmed_by_account_id = $1::uuid THEN NULL ELSE service_confirmed_by_account_id END,
+			updated_at = $2
+		WHERE ended_by_account_id = $1::uuid OR service_confirmed_by_account_id = $1::uuid
+	`, accountID, nowUTC); err != nil {
+		return fmt.Errorf("anonymize sessions on account lock: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE consultation_documents
+		SET author_account_id = NULL, updated_at = $2
+		WHERE author_account_id = $1::uuid
+	`, accountID, nowUTC); err != nil {
+		return fmt.Errorf("anonymize documents on account lock: %w", err)
 	}
 	return nil
 }
