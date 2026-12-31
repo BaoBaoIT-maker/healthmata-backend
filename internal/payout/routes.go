@@ -25,7 +25,6 @@ const (
 	RoutePayableCheck      = "/ops/payouts/payables/:payableId/check"
 	RouteVerifyPayee       = "/ops/payouts/doctors/:doctorId/payee-account"
 	RouteDoctorStatements  = "/doctor/statements"
-	RouteOperationReceipt  = "/operations/:operationId"
 )
 
 // RegisterRoutes mounts Flow 18 and Flow 09 routes without rate limiters (unit-test friendly).
@@ -47,7 +46,6 @@ func RegisterRoutesWithLimiters(router gin.IRouter, h *Handler, authMW, readLimi
 	router.POST(RoutePayableExecute, middleware.NonNilHandlers(authMW, writeLimiter, h.ExecutePayout)...)
 	router.GET(RoutePayableCheck, middleware.NonNilHandlers(authMW, readLimiter, h.CheckPayoutStatus)...)
 	router.GET(RouteDoctorStatements, middleware.NonNilHandlers(authMW, readLimiter, h.ListDoctorStatements)...)
-	router.GET(RouteOperationReceipt, middleware.NonNilHandlers(authMW, readLimiter, h.GetOperationReceipt)...)
 }
 
 // InitModule wires Flow 18 and Flow 09 repository, service, and HTTP routes.

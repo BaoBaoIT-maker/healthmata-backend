@@ -46,14 +46,6 @@ func TestHandlerRBACAndEnvelopes(t *testing.T) {
 		t.Fatalf("expected 403 for USER on %s, got %d", RoutePayables, w.Code)
 	}
 
-	// Any authenticated user can query Flow 09 own operation receipt.
-	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/operations/op-abc", nil)
-	userRouter.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 on Flow 09 operation lookup, got %d: %s", w.Code, w.Body.String())
-	}
-
 	// FINANCE can ensure payable with valid UUID.
 	finRouter := setupTestRouter(authmodel.RoleFinance, "fin-1", repo)
 	w = httptest.NewRecorder()
