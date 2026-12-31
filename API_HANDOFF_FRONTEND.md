@@ -3416,25 +3416,89 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
   "confirm_submit": true
 }
 ```
-- **Response `201 Created`:** trả `{ "operation_id", "case": { "case_id", "case_code": "CASE-...", "reporter_role": "OWNER|DOCTOR", "category", "status": "RECEIVED", "decision_action": "NONE", "version": 1 }, "events": [...] }`.
+- **Response `201 Created`:**
+```json
+{
+  "success": true,
+  "data": {
+    "operation_id": "pm-case-123",
+    "case": {
+      "case_id": "74e564f9-e1e5-4a4b-a4dc-2765e9b1dd30",
+      "case_code": "CASE-A1B2C3D4",
+      "reporter_account_id": "40a337a2-da7b-4e9e-a827-1b321093de15",
+      "reporter_role": "OWNER",
+      "category": "TECHNICAL",
+      "reference_code": "HM-2810-042",
+      "booking_id": "optional-booking-uuid",
+      "description": "Phiên tư vấn bị gián đoạn giữa chừng.",
+      "attachment_name": "screenshot.png",
+      "status": "RECEIVED",
+      "decision_action": "NONE",
+      "version": 1,
+      "created_at": "2026-12-31T08:52:40Z",
+      "updated_at": "2026-12-31T08:52:40Z"
+    },
+    "events": [
+      {
+        "event_id": "ev-uuid-1",
+        "case_id": "74e564f9-e1e5-4a4b-a4dc-2765e9b1dd30",
+        "actor_account_id": "40a337a2-da7b-4e9e-a827-1b321093de15",
+        "event_type": "SUBMITTED",
+        "visibility": "PUBLIC",
+        "content": "Phiên tư vấn bị gián đoạn giữa chừng.",
+        "created_at": "2026-12-31T08:52:40Z"
+      }
+    ]
+  },
+  "message": "SUCCESS"
+}
+```
 
 ### 12.2. `GET /api/v1/support/cases?q=&limit=20` & `GET /api/v1/support/cases/:caseId` (`s65`)
-- Trả danh sách hoặc chi tiết ca của chính người đang đăng nhập (**chỉ event `PUBLIC`**).
+- **Danh sách `GET /api/v1/support/cases?q=&limit=20` → `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "case_id": "74e564f9-e1e5-4a4b-a4dc-2765e9b1dd30",
+        "case_code": "CASE-A1B2C3D4",
+        "reporter_role": "OWNER",
+        "category": "TECHNICAL",
+        "reference_code": "HM-2810-042",
+        "description": "Phiên tư vấn bị gián đoạn giữa chừng.",
+        "status": "IN_REVIEW",
+        "decision_action": "NONE",
+        "version": 3,
+        "created_at": "2026-12-31T08:52:40Z",
+        "updated_at": "2026-12-31T08:53:00Z"
+      }
+    ]
+  },
+  "message": "SUCCESS"
+}
+```
+- **Chi tiết `GET /api/v1/support/cases/:caseId` → `200 OK`:** trả `{ "case": {...}, "events": [...] }` (**chỉ gồm event có `visibility = "PUBLIC"`**).
 
 ### 12.3. `POST /api/v1/support/cases/:caseId/supplements` (`s65` — Bổ sung thông tin)
 - **Request:** `{ "content": "Bổ sung thời điểm rớt mạng lúc 09:12." }`
-- **Response `200 OK`:** ghi thêm sự kiện `SUPPLEMENT` (append-only, không xóa/sửa lời gửi cũ).
+- **Response `200 OK`:** trả `{ "case": { ..., "version": 2 }, "events": [ ..., { "event_type": "SUPPLEMENT", "visibility": "PUBLIC", "content": "Bổ sung thời điểm rớt mạng lúc 09:12." } ] }` (append-only, không xóa/sửa lời gửi cũ).
 
 ### 12.4. `POST /api/v1/support/cases/:caseId/appeal` (`s65-appeal` — Kháng nghị quyết định)
 - **Headers:** `Idempotency-Key: <unique-key>` *(khuyến nghị)*
 - **Request:** `{ "reason": "Đề nghị xem xét lại bằng chứng.", "expected_decision_version": 4 }`
-- **Response `200 OK`:** chỉ cho phép khi `status == "DECIDED"` và đúng `expected_decision_version`. Chuyển `status = "APPEALED"`, thêm sự kiện `APPEALED`.
+- **Response `200 OK`:** chỉ cho phép khi `status == "DECIDED"` và đúng `expected_decision_version`. Trả `{ "operation_id": "...", "case": { ..., "status": "APPEALED", "version": 5 }, "events": [ ..., { "event_type": "APPEALED", "visibility": "PUBLIC", "decision_version": 4, "content": "Đề nghị xem xét lại bằng chứng." } ] }`.
 
 ### 12.5. Ops Queue (`OPS10` — yêu cầu `system_role` ∈ `{SUPPORT, FINANCE, PRIVACY, CLINICAL}`)
-- **`GET /api/v1/ops/support/cases?team=&status=&q=&limit=20`**
-- **`GET /api/v1/ops/support/cases/:caseId`** *(kèm cả sự kiện `INTERNAL`)*
-- **`POST /api/v1/ops/support/cases/:caseId/route`** *(chỉ `SUPPORT`)* — `{ "team": "PAYMENT", "note": "Chuyển Finance đối soát", "expected_version": 2 }` → `status = "IN_REVIEW"`, thêm event `INTERNAL`.
-- **`POST /api/v1/ops/support/cases/:caseId/decide`** *(đúng vai theo miền)* — `{ "decision_text": "Xác nhận tạm giữ khoản chi.", "action": "EXPLAIN|REFUND|AMEND|HOLD", "expected_version": 3 }` → `status = "DECIDED"`, tăng `version`, thêm event `PUBLIC` có `decision_version`.
+- **`GET /api/v1/ops/support/cases?team=&status=&q=&limit=20` → `200 OK`:** `{ "items": [ SupportCase, ... ] }`.
+- **`GET /api/v1/ops/support/cases/:caseId` → `200 OK`:** `{ "case": {...}, "events": [...] }` *(kèm cả sự kiện `INTERNAL`)*.
+- **`POST /api/v1/ops/support/cases/:caseId/route`** *(chỉ `SUPPORT`)*:
+  - **Request:** `{ "team": "PAYMENT", "note": "Chuyển Finance đối soát", "expected_version": 2 }`
+  - **Response `200 OK`:** `{ "case": { ..., "assigned_team": "PAYMENT", "assigned_staff_id": "...", "status": "IN_REVIEW", "version": 3 }, "events": [ ..., { "event_type": "ROUTED", "visibility": "INTERNAL", "content": "Routed to PAYMENT: Chuyển Finance đối soát" } ] }`.
+- **`POST /api/v1/ops/support/cases/:caseId/decide`** *(đúng vai theo miền)*:
+  - **Request:** `{ "decision_text": "Xác nhận tạm giữ khoản chi.", "action": "EXPLAIN|REFUND|AMEND|HOLD", "expected_version": 3 }`
+  - **Response `200 OK`:** `{ "case": { ..., "status": "DECIDED", "decision_text": "Xác nhận tạm giữ khoản chi.", "decision_action": "HOLD", "decided_by_account_id": "...", "decided_at": "...", "version": 4 }, "events": [ ..., { "event_type": "DECIDED", "visibility": "PUBLIC", "decision_version": 4, "content": "Xác nhận tạm giữ khoản chi." } ] }`.
 
 ### 12.6. Bảng mã lỗi Flow 17
 | HTTP | `error.code` | Ý nghĩa |
@@ -3463,47 +3527,162 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 
 ### 13.1. `POST /api/v1/ops/payouts/payables/ensure` (`OPS11` — `FINANCE`)
 - **Request:** `{ "booking_id": "<uuid>" }`
-- **Response `200 OK`:** trả `Payable` (idempotent theo `booking_id`).
+- **Response `200 OK`** (idempotent theo `booking_id`):
+```json
+{
+  "success": true,
+  "data": {
+    "payable_id": "ee11ca35-1eff-465c-9fd1-94c029a537af",
+    "payable_code": "PAYABLE-9F3C2A1B",
+    "booking_id": "b1111111-1111-4111-8111-111111111111",
+    "booking_code": "HM-PM-123456",
+    "doctor_id": "d0000000-0000-4000-8000-000000000001",
+    "doctor_name": "BS. Cindy Hoa",
+    "booking_status": "COMPLETED",
+    "gross_minor": 500000,
+    "platform_fee_minor": 50000,
+    "adjustment_minor": 0,
+    "net_payable_minor": 450000,
+    "currency": "VND",
+    "charge_verified": true,
+    "service_confirmed_at": "2026-12-31T08:30:00Z",
+    "is_on_hold": false,
+    "proposal_status": "NONE",
+    "proposal_version": 0,
+    "payout_status": "NONE",
+    "version": 1,
+    "created_at": "2026-12-31T08:52:45Z",
+    "updated_at": "2026-12-31T08:52:45Z"
+  },
+  "message": "SUCCESS"
+}
+```
 
 ### 13.2. `GET /api/v1/ops/payouts/payables?payout_status=&proposal_status=&limit=20` & `GET /api/v1/ops/payouts/payables/:payableId`
 - **Role:** `FINANCE`, `FINANCE_REVIEWER`, `FINANCE_EXECUTOR`.
-- Chi tiết trả kèm `payee_account` và danh sách `adjustments[]` (append-only).
+- **List `200 OK`:** `{ "items": [ Payable, ... ] }`.
+- **Detail `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "payable": {
+      "payable_id": "ee11ca35-1eff-465c-9fd1-94c029a537af",
+      "payable_code": "PAYABLE-9F3C2A1B",
+      "gross_minor": 500000,
+      "platform_fee_minor": 50000,
+      "adjustment_minor": -10000,
+      "net_payable_minor": 440000,
+      "currency": "VND",
+      "proposal_status": "APPROVED",
+      "payout_status": "PAID",
+      "payout_reference": "PAYOUT-7C8D9E0F",
+      "payout_snapshot": {
+        "doctor_id": "d0000000-0000-4000-8000-000000000001",
+        "account_holder_name": "DR CINDY HOA",
+        "bank_name": "VCB",
+        "account_last4": "4321",
+        "payee_version": 1,
+        "gross_minor": 500000,
+        "platform_fee_minor": 50000,
+        "adjustment_minor": -10000,
+        "net_payable_minor": 440000,
+        "currency": "VND",
+        "proposal_version": 2
+      }
+    },
+    "payee_account": {
+      "doctor_id": "d0000000-0000-4000-8000-000000000001",
+      "account_holder_name": "DR CINDY HOA",
+      "bank_name": "VCB",
+      "account_last4": "4321",
+      "evidence_ref": "kyc-001",
+      "verified_by_account_id": "...",
+      "verified_at": "2026-12-31T08:52:50Z",
+      "version": 1,
+      "updated_at": "2026-12-31T08:52:50Z"
+    },
+    "adjustments": [
+      {
+        "adjustment_id": "adj-uuid-1",
+        "adjustment_code": "AUD-1A2B3C4D",
+        "payable_id": "ee11ca35-1eff-465c-9fd1-94c029a537af",
+        "evidence_ref": "ev-001",
+        "amount_minor": -10000,
+        "reason": "Điều chỉnh phí giao dịch",
+        "created_by_account_id": "...",
+        "created_at": "2026-12-31T08:52:48Z"
+      }
+    ]
+  },
+  "message": "SUCCESS"
+}
+```
 
 ### 13.3. `POST /api/v1/ops/payouts/payables/:payableId/match` (`OPS11` — `FINANCE`)
 - Yêu cầu booking đã có `booking_transactions` (`kind = 'CHARGE'`, `status = 'VERIFIED'`).
+- **Response `200 OK`:** trả `Payable` với `ledger_matched_at` và `matched_by_account_id`.
 
 ### 13.4. `POST /api/v1/ops/payouts/payables/:payableId/adjustments` (`OPS11` — `FINANCE`)
-- **Request:** `{ "amount_minor": -20000, "reason": "Điều chỉnh phí giao dịch", "evidence_ref": "ev-001" }`
-- **Response `201 Created`:** ghi thêm dòng `ledger_adjustments` (bất biến, `amount_minor != 0`), vô hiệu hóa đề xuất cũ nếu chưa `PAID`.
+- **Request:** `{ "amount_minor": -10000, "reason": "Điều chỉnh phí giao dịch", "evidence_ref": "ev-001" }`
+- **Response `201 Created`:** trả `PayableDetailResponse` (`payable` đã tính lại `adjustment_minor`/`net_payable_minor`, `payee_account`, `adjustments[]`). Tự reset đề xuất cũ nếu chưa `PAID`.
 
 ### 13.5. `POST /api/v1/ops/payouts/payables/:payableId/hold` (`OPS12-proposal` — `FINANCE`)
 - **Request:** `{ "is_on_hold": true, "reason": "Chờ xử lý khiếu nại" }` *(bắt buộc `reason` khi `is_on_hold = true`)*.
+- **Response `200 OK`:** trả `Payable` với `is_on_hold`, `hold_reason` mới (`409 INVALID_STATE` nếu đã `PAID`).
 
 ### 13.6. `PUT /api/v1/ops/payouts/doctors/:doctorId/payee-account` (`OPS12-payee` — `FINANCE`)
-- **Request:** `{ "account_holder_name": "DR CINDY HOA", "bank_name": "VCB", "account_last4": "4321", "evidence_ref": "kyc-doc-1" }`
-- `account_last4` bắt buộc đúng 4 chữ số. Cập nhật tài khoản sẽ tự hủy đề xuất `PENDING`/`APPROVED` của bác sĩ đó trên các khoản chưa `PAID`.
+- **Request:** `{ "account_holder_name": "DR CINDY HOA", "bank_name": "VCB", "account_last4": "4321", "evidence_ref": "kyc-001" }`
+- **Response `200 OK`:** trả `DoctorPayoutAccount` (`doctor_id`, `account_holder_name`, `bank_name`, `account_last4`, `evidence_ref`, `verified_by_account_id`, `verified_at`, `version`, `updated_at`).
+- `account_last4` bắt buộc đúng 4 chữ số. Cập nhật tài khoản tự hủy đề xuất `PENDING`/`APPROVED` của bác sĩ đó trên các khoản chưa `PAID`.
 
 ### 13.7. `POST /api/v1/ops/payouts/payables/:payableId/propose` (`OPS12-proposal` — `FINANCE`)
 - Yêu cầu: không `is_on_hold`, đã `ledger_matched_at`, đã `service_confirmed_at`, đã xác minh `payee_account`, và `net_payable_minor > 0`.
-- Chốt `payout_snapshot` JSONB và chuyển `proposal_status = "PENDING"`, tăng `proposal_version`.
+- **Response `200 OK`:** trả `Payable` với `proposal_status = "PENDING"`, `proposal_version` tăng 1, `prepared_by_account_id` và `payout_snapshot` đã khóa.
 
 ### 13.8. `POST /api/v1/ops/payouts/payables/:payableId/review` (`OPS12-approval` — `FINANCE_REVIEWER`)
 - **Request:** `{ "decision": "APPROVED|RETURNED|REJECTED", "reason": "Bắt buộc khi RETURNED/REJECTED" }`
+- **Response `200 OK`:** trả `Payable` với `proposal_status`, `reviewed_by_account_id`, `reviewed_at`, `review_reason`.
 - Nếu `reviewer_id == prepared_by_account_id` → `403 SEPARATION_OF_DUTIES_VIOLATION`.
 
 ### 13.9. `POST /api/v1/ops/payouts/payables/:payableId/execute` (`OPS12-payout` — `FINANCE_EXECUTOR`)
 - Chỉ cho phép khi `proposal_status == "APPROVED"` và không bị `is_on_hold`.
-- Idempotent nếu đã `PAID` (giữ nguyên `payout_reference`).
+- **Response `200 OK`:** trả `Payable` với `payout_status = "PAID"`, `payout_reference`, `executed_by_account_id`, `paid_at` (idempotent nếu đã `PAID`).
 
 ### 13.10. `GET /api/v1/ops/payouts/payables/:payableId/check` (`FINANCE` | `FINANCE_REVIEWER` | `FINANCE_EXECUTOR`)
-- Trả trạng thái mới nhất của payable/payout để đối soát.
+- **Response `200 OK`:** trả `Payable` mới nhất để đối soát.
 
 ### 13.11. `GET /api/v1/doctor/statements?limit=20` (`DOC08` — `DOCTOR`)
-- Trả danh sách đối soát thu nhập của chính bác sĩ đang đăng nhập (`gross_minor`, `platform_fee_minor`, `adjustment_minor`, `net_payable_minor`, `proposal_status`, `payout_status`, `paid_at`).
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "doctor_id": "d0000000-0000-4000-8000-000000000001",
+    "items": []
+  },
+  "message": "SUCCESS"
+}
+```
+  Mỗi phần tử trong `items` là đối tượng `Payable` của chính bác sĩ đang đăng nhập (`gross_minor`, `platform_fee_minor`, `adjustment_minor`, `net_payable_minor`, `proposal_status`, `payout_status`, `paid_at`).
 
 ### 13.12. `GET /api/v1/operations/:operationId` (`Flow 09` — mọi user đã đăng nhập)
-- Tra cứu biên lai xử lý từ bảng `operations`, cô lập chặt theo `actor_account_id = user đang đăng nhập`.
-- **Response `200 OK`:** `{ "operation_id", "resource_scope", "command_type", "status", "response_payload", "created_at" }`.
+- Phục vụ bởi route dùng chung sẵn có (`internal/medication/routes.go`), tra cứu bảng `operations` cô lập chặt theo `actor_account_id = user đang đăng nhập`.
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "data": {
+    "operation_id": "op-pm-1798707074",
+    "resource_scope": "SUPPORT",
+    "command_type": "SUBMIT_SUPPORT_CASE",
+    "status": "SUCCEEDED",
+    "response_payload": { "case_code": "CASE-PM" },
+    "created_at": "2026-12-31T08:51:14Z"
+  },
+  "message": "OPERATION_FOUND"
+}
+```
 
 ### 13.13. Bảng mã lỗi Flow 18 & Flow 09
 | HTTP | `error.code` | Ý nghĩa |

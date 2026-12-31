@@ -258,7 +258,7 @@
       "name": "09.01 Flow 09 Operation Receipt Lookup (USER)",
       "event": [{ "listen": "test", "script": { "exec": [
         "pm.test('200 OK', () => pm.response.to.have.status(200));",
-        "pm.test('Has operation_id', () => pm.expect(pm.response.json().data.operation_id).to.eql(pm.collectionVariables.get('operationId')));"
+        "pm.test('Has operation_id', () => pm.expect(pm.response.json().data.operation_id).to.eql(pm.variables.get('operationId')));"
       ] } }],
       "request": {
         "method": "GET",
