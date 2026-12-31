@@ -3392,3 +3392,126 @@ Tất cả dùng `Idempotency-Key: <UUID>` và `expected_version >= 1`:
 | `409` | `RESOURCE_STATE_CONFLICT` | Booking chưa `CONFIRMED`/`COMPLETED` (chia sẻ packet, join phòng, soạn/công bố tài liệu) hoặc ngoài khung giờ join (`LIVEKIT`). |
 | `422` | `VALIDATION_FAILED` | Sai `scopes`, thiếu `title`/`body`, quá độ dài ký tự, hoặc sửa tài liệu đã công bố mà thiếu `amendment_reason`. |
 | `503` | `ROOM_PROVIDER_NOT_CONFIGURED` | Bật `CONSULTATION_ROOM_PROVIDER=LIVEKIT` nhưng thiếu `LIVEKIT_URL`/`LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`. |
+
+---
+
+## Phần 12: Flow 17 — Phản ánh, Hỗ trợ & Kháng nghị (`s64`, `s65`, `s65-appeal`, `DOC09`, `OPS10`)
+
+> **Nguyên tắc bắt buộc (`HM-FLOW-17`):**
+> - **Tiếp nhận ≠ Kết luận; Quyết định ≠ Đã thực thi.** Quyết định `REFUND`/`AMEND`/`HOLD` chỉ ghi nhận quyết định, không tự hoàn tiền hay sửa tài liệu.
+> - **Phân tách `visibility`:** Người gửi (`s65`) **chỉ** thấy sự kiện `PUBLIC`; nhân sự nội bộ (`OPS10`) thấy cả `PUBLIC` và `INTERNAL`.
+> - **Chống xung đột lợi ích (COI):** Người duyệt không được trùng người gửi (`reporter_account_id`); khi duyệt đơn kháng nghị (`APPEALED`), người duyệt **bắt buộc khác** người ra quyết định ban đầu (`403 CONFLICT_OF_INTEREST`).
+> - **RBAC theo miền (`users.system_role`):** `TECHNICAL → SUPPORT`, `PAYMENT → FINANCE`, `PRIVACY → PRIVACY`, `CLINICAL → CLINICAL`.
+
+### 12.1. `POST /api/v1/support/cases` (`s64`, `DOC09` — Gửi phản ánh)
+- **Headers:** `Authorization: Bearer <access_token>`, `Idempotency-Key: <unique-key>` *(khuyến nghị)*
+- **Request:**
+```json
+{
+  "category": "TECHNICAL",
+  "reference_code": "HM-2810-042",
+  "booking_id": "optional-booking-uuid",
+  "description": "Phiên tư vấn bị gián đoạn giữa chừng.",
+  "attachment_name": "screenshot.png",
+  "confirm_submit": true
+}
+```
+- **Response `201 Created`:** trả `{ "operation_id", "case": { "case_id", "case_code": "CASE-...", "reporter_role": "OWNER|DOCTOR", "category", "status": "RECEIVED", "decision_action": "NONE", "version": 1 }, "events": [...] }`.
+
+### 12.2. `GET /api/v1/support/cases?q=&limit=20` & `GET /api/v1/support/cases/:caseId` (`s65`)
+- Trả danh sách hoặc chi tiết ca của chính người đang đăng nhập (**chỉ event `PUBLIC`**).
+
+### 12.3. `POST /api/v1/support/cases/:caseId/supplements` (`s65` — Bổ sung thông tin)
+- **Request:** `{ "content": "Bổ sung thời điểm rớt mạng lúc 09:12." }`
+- **Response `200 OK`:** ghi thêm sự kiện `SUPPLEMENT` (append-only, không xóa/sửa lời gửi cũ).
+
+### 12.4. `POST /api/v1/support/cases/:caseId/appeal` (`s65-appeal` — Kháng nghị quyết định)
+- **Headers:** `Idempotency-Key: <unique-key>` *(khuyến nghị)*
+- **Request:** `{ "reason": "Đề nghị xem xét lại bằng chứng.", "expected_decision_version": 4 }`
+- **Response `200 OK`:** chỉ cho phép khi `status == "DECIDED"` và đúng `expected_decision_version`. Chuyển `status = "APPEALED"`, thêm sự kiện `APPEALED`.
+
+### 12.5. Ops Queue (`OPS10` — yêu cầu `system_role` ∈ `{SUPPORT, FINANCE, PRIVACY, CLINICAL}`)
+- **`GET /api/v1/ops/support/cases?team=&status=&q=&limit=20`**
+- **`GET /api/v1/ops/support/cases/:caseId`** *(kèm cả sự kiện `INTERNAL`)*
+- **`POST /api/v1/ops/support/cases/:caseId/route`** *(chỉ `SUPPORT`)* — `{ "team": "PAYMENT", "note": "Chuyển Finance đối soát", "expected_version": 2 }` → `status = "IN_REVIEW"`, thêm event `INTERNAL`.
+- **`POST /api/v1/ops/support/cases/:caseId/decide`** *(đúng vai theo miền)* — `{ "decision_text": "Xác nhận tạm giữ khoản chi.", "action": "EXPLAIN|REFUND|AMEND|HOLD", "expected_version": 3 }` → `status = "DECIDED"`, tăng `version`, thêm event `PUBLIC` có `decision_version`.
+
+### 12.6. Bảng mã lỗi Flow 17
+| HTTP | `error.code` | Ý nghĩa |
+| :--- | :--- | :--- |
+| `401` | `AUTH_REQUIRED` | Chưa đăng nhập / JWT hết hạn. |
+| `403` | `ACCESS_DENIED` | Sai chủ ca phản ánh hoặc sai `system_role` theo miền. |
+| `403` | `CONFLICT_OF_INTEREST` | Người duyệt trùng người gửi hoặc trùng người ra quyết định ban đầu khi duyệt kháng nghị. |
+| `404` | `RESOURCE_NOT_FOUND` | Không tìm thấy ca phản ánh. |
+| `409` | `VERSION_CONFLICT` | `expected_version` / `expected_decision_version` đã cũ. |
+| `409` | `RESOURCE_STATE_CONFLICT` | Trạng thái ca không cho phép (vd kháng nghị khi chưa `DECIDED`). |
+| `409` | `OPERATION_KEY_REUSED` | Tái sử dụng `Idempotency-Key` với payload khác. |
+| `422` | `VALIDATION_FAILED` | Thiếu `confirm_submit`, sai `category`/`action`/`team`, hoặc vượt giới hạn ký tự. |
+
+---
+
+## Phần 13: Flow 18 — Đối soát & Chi trả Bác sĩ (`OPS11`, `OPS12-*`, `DOC08`) & Flow 09 — Tra cứu Operation Sync
+
+> **Nguyên tắc bắt buộc (`HM-FLOW-18` & `HM-FLOW-09`):**
+> - **Tách nhiệm vụ 3 vai (`users.system_role`):**
+>   - `FINANCE`: đối soát sổ cái (`ensure`/`match`/`adjustments`), xác minh tài khoản nhận chi (`payee-account`), đặt/gỡ tạm giữ (`hold`), lập đề xuất chi (`propose`).
+>   - `FINANCE_REVIEWER`: duyệt (`APPROVED` / `RETURNED` / `REJECTED`) — **bắt buộc khác** `prepared_by_account_id` (`403 SEPARATION_OF_DUTIES_VIOLATION`).
+>   - `FINANCE_EXECUTOR`: thực thi chi trả (`execute`, idempotent nếu đã `PAID`).
+> - **3NF không trùng lặp số tiền:** `consultation_payables` tính động `gross_minor`, `platform_fee_minor`, `adjustment_minor`, `net_payable_minor`, `currency` bằng `JOIN consultation_bookings`; chỉ chốt `payout_snapshot` bất biến khi lập đề xuất chi.
+> - **Chống chi sai:** Mọi cập nhật tài khoản nhận chi (`payee-account`), thêm điều chỉnh (`adjustments`), hoặc bật tạm giữ (`hold`) trên khoản chưa `PAID` sẽ tự động vô hiệu hóa đề xuất đang `PENDING`/`APPROVED` (`proposal_status = "NONE"`, tăng `version`).
+> - **Liên kết Flow 17 → Flow 18:** Quyết định `HOLD` trong Flow 17 gọi trực tiếp `PlaceHoldForBooking` (DIP hook) để khóa chi trả booking tương ứng.
+
+### 13.1. `POST /api/v1/ops/payouts/payables/ensure` (`OPS11` — `FINANCE`)
+- **Request:** `{ "booking_id": "<uuid>" }`
+- **Response `200 OK`:** trả `Payable` (idempotent theo `booking_id`).
+
+### 13.2. `GET /api/v1/ops/payouts/payables?payout_status=&proposal_status=&limit=20` & `GET /api/v1/ops/payouts/payables/:payableId`
+- **Role:** `FINANCE`, `FINANCE_REVIEWER`, `FINANCE_EXECUTOR`.
+- Chi tiết trả kèm `payee_account` và danh sách `adjustments[]` (append-only).
+
+### 13.3. `POST /api/v1/ops/payouts/payables/:payableId/match` (`OPS11` — `FINANCE`)
+- Yêu cầu booking đã có `booking_transactions` (`kind = 'CHARGE'`, `status = 'VERIFIED'`).
+
+### 13.4. `POST /api/v1/ops/payouts/payables/:payableId/adjustments` (`OPS11` — `FINANCE`)
+- **Request:** `{ "amount_minor": -20000, "reason": "Điều chỉnh phí giao dịch", "evidence_ref": "ev-001" }`
+- **Response `201 Created`:** ghi thêm dòng `ledger_adjustments` (bất biến, `amount_minor != 0`), vô hiệu hóa đề xuất cũ nếu chưa `PAID`.
+
+### 13.5. `POST /api/v1/ops/payouts/payables/:payableId/hold` (`OPS12-proposal` — `FINANCE`)
+- **Request:** `{ "is_on_hold": true, "reason": "Chờ xử lý khiếu nại" }` *(bắt buộc `reason` khi `is_on_hold = true`)*.
+
+### 13.6. `PUT /api/v1/ops/payouts/doctors/:doctorId/payee-account` (`OPS12-payee` — `FINANCE`)
+- **Request:** `{ "account_holder_name": "DR CINDY HOA", "bank_name": "VCB", "account_last4": "4321", "evidence_ref": "kyc-doc-1" }`
+- `account_last4` bắt buộc đúng 4 chữ số. Cập nhật tài khoản sẽ tự hủy đề xuất `PENDING`/`APPROVED` của bác sĩ đó trên các khoản chưa `PAID`.
+
+### 13.7. `POST /api/v1/ops/payouts/payables/:payableId/propose` (`OPS12-proposal` — `FINANCE`)
+- Yêu cầu: không `is_on_hold`, đã `ledger_matched_at`, đã `service_confirmed_at`, đã xác minh `payee_account`, và `net_payable_minor > 0`.
+- Chốt `payout_snapshot` JSONB và chuyển `proposal_status = "PENDING"`, tăng `proposal_version`.
+
+### 13.8. `POST /api/v1/ops/payouts/payables/:payableId/review` (`OPS12-approval` — `FINANCE_REVIEWER`)
+- **Request:** `{ "decision": "APPROVED|RETURNED|REJECTED", "reason": "Bắt buộc khi RETURNED/REJECTED" }`
+- Nếu `reviewer_id == prepared_by_account_id` → `403 SEPARATION_OF_DUTIES_VIOLATION`.
+
+### 13.9. `POST /api/v1/ops/payouts/payables/:payableId/execute` (`OPS12-payout` — `FINANCE_EXECUTOR`)
+- Chỉ cho phép khi `proposal_status == "APPROVED"` và không bị `is_on_hold`.
+- Idempotent nếu đã `PAID` (giữ nguyên `payout_reference`).
+
+### 13.10. `GET /api/v1/ops/payouts/payables/:payableId/check` (`FINANCE` | `FINANCE_REVIEWER` | `FINANCE_EXECUTOR`)
+- Trả trạng thái mới nhất của payable/payout để đối soát.
+
+### 13.11. `GET /api/v1/doctor/statements?limit=20` (`DOC08` — `DOCTOR`)
+- Trả danh sách đối soát thu nhập của chính bác sĩ đang đăng nhập (`gross_minor`, `platform_fee_minor`, `adjustment_minor`, `net_payable_minor`, `proposal_status`, `payout_status`, `paid_at`).
+
+### 13.12. `GET /api/v1/operations/:operationId` (`Flow 09` — mọi user đã đăng nhập)
+- Tra cứu biên lai xử lý từ bảng `operations`, cô lập chặt theo `actor_account_id = user đang đăng nhập`.
+- **Response `200 OK`:** `{ "operation_id", "resource_scope", "command_type", "status", "response_payload", "created_at" }`.
+
+### 13.13. Bảng mã lỗi Flow 18 & Flow 09
+| HTTP | `error.code` | Ý nghĩa |
+| :--- | :--- | :--- |
+| `422` | `VALIDATION_FAILED` | Thiếu trường bắt buộc, sai định dạng UUID, `account_last4` sai định dạng, `amount_minor = 0`, hoặc thiếu `reason`. |
+| `403` | `FORBIDDEN` | Sai `system_role` (hoặc tài khoản không liên kết hồ sơ bác sĩ). |
+| `403` | `SEPARATION_OF_DUTIES_VIOLATION` | `FINANCE_REVIEWER` trùng với người lập đề xuất chi (`prepared_by_account_id`). |
+| `404` | `NOT_FOUND` | Không tìm thấy payable, doctor, booking hoặc operation receipt của actor hiện tại. |
+| `409` | `PAYABLE_ON_HOLD` | Khoản chi đang tạm giữ (`is_on_hold = true`), chặn lập đề xuất / duyệt / chi trả. |
+| `409` | `PAYEE_NOT_VERIFIED` | Chưa xác minh tài khoản nhận chi của bác sĩ. |
+| `409` | `INVALID_STATE` | Sai trạng thái (chưa đối soát, chưa xác nhận dịch vụ, đã `PAID`, hoặc đề xuất chưa `APPROVED`). |

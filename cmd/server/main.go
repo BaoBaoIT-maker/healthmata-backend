@@ -22,10 +22,12 @@ import (
 	"healthmata/internal/family"
 	"healthmata/internal/health"
 	"healthmata/internal/medication"
+	"healthmata/internal/payout"
 	"healthmata/internal/privacy"
 	"healthmata/internal/profile"
 	"healthmata/internal/reminder"
 	"healthmata/internal/report"
+	"healthmata/internal/support"
 	"healthmata/pkg/authz"
 	"healthmata/pkg/gemini"
 	"healthmata/pkg/middleware"
@@ -91,7 +93,9 @@ func main() {
 		}
 		billingSvc := billing.InitModule(apiGroup, db, cfg, authMW, profileAuthz)
 		consultation.InitModule(apiGroup, db, cfg, authMW, profileAuthz)
-		privacyWorker = privacy.InitModule(apiGroup, db, authMW, profileAuthz, invalidateStatus, caretask.OnAccountLockedTx, billing.OnAccountLockedTx, consultation.OnAccountLockedTx)
+		payoutSvc := payout.InitModule(apiGroup, db, authMW)
+		support.InitModule(apiGroup, db, authMW, payoutSvc)
+		privacyWorker = privacy.InitModule(apiGroup, db, authMW, profileAuthz, invalidateStatus, caretask.OnAccountLockedTx, billing.OnAccountLockedTx, consultation.OnAccountLockedTx, support.OnAccountLockedTx)
 		medication.InitModule(apiGroup, db, authMW, profileAuthz)
 		geminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, cfg.Gemini.Timeout)
 		reportGeminiClient := gemini.NewClient(cfg.Gemini.APIKey, cfg.Gemini.Model, cfg.Gemini.BaseURL, config.GeminiReportTimeout)

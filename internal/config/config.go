@@ -178,6 +178,35 @@ const (
 	RateLimitPaymentWebhookRequests    = 60
 	RateLimitPaymentWebhookWindow      = 1 * time.Minute
 
+	RateLimitSupportReadRequests  = 60
+	RateLimitSupportReadWindow    = 1 * time.Minute
+	RateLimitSupportWriteRequests = 15
+	RateLimitSupportWriteWindow   = 1 * time.Minute
+
+	RateLimitPayoutReadRequests  = 60
+	RateLimitPayoutReadWindow    = 1 * time.Minute
+	RateLimitPayoutWriteRequests = 15
+	RateLimitPayoutWriteWindow   = 1 * time.Minute
+
+	// Flow 18 ledger reconciliation, doctor payout accounts & payouts bounds
+	PayoutPayableCodePrefix    = "PAYABLE-"
+	PayoutReferencePrefix      = "PAYOUT-"
+	PayoutAdjustmentCodePrefix = "AUD-"
+	PayoutListDefaultLimit     = 20
+	PayoutListMaxLimit         = 100
+	PayoutMaxReasonRunes       = 500
+	PayoutMaxEvidenceRunes     = 255
+	PayoutMaxNameRunes         = 120
+
+	// Flow 17 support cases & appeals bounds
+	SupportCaseCodePrefix     = "CASE-"
+	SupportMaxDescriptionRunes = 2000
+	SupportMaxAttachmentRunes  = 255
+	SupportMaxSupplementRunes  = 1000
+	SupportMaxDecisionRunes    = 2000
+	SupportListDefaultLimit    = 20
+	SupportListMaxLimit        = 100
+
 	// Flow 14 & 15 consultation booking bounds
 	ConsultationHoldDuration           = 5 * time.Minute
 	ConsultationDefaultCancelCutoffHrs = 2
@@ -379,6 +408,10 @@ type SecurityPolicy struct {
 	ConsultationRead    RateLimitRule
 	ConsultationWrite   RateLimitRule
 	PaymentWebhook      RateLimitRule
+	SupportRead         RateLimitRule
+	SupportWrite        RateLimitRule
+	PayoutRead          RateLimitRule
+	PayoutWrite         RateLimitRule
 }
 
 // DefaultSecurityPolicy returns the canonical code-defined security configuration for HealMata.
@@ -418,6 +451,10 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		PrivacyWrite:        RateLimitRule{MaxRequests: RateLimitPrivacyWriteRequests, Window: RateLimitPrivacyWriteWindow},
 		PrivacyStatusLookup: RateLimitRule{MaxRequests: RateLimitPrivacyStatusLookupRequests, Window: RateLimitPrivacyStatusLookupWindow},
 		BillingRead:         RateLimitRule{MaxRequests: RateLimitBillingReadRequests, Window: RateLimitBillingReadWindow},
+		SupportRead:         RateLimitRule{MaxRequests: RateLimitSupportReadRequests, Window: RateLimitSupportReadWindow},
+		SupportWrite:        RateLimitRule{MaxRequests: RateLimitSupportWriteRequests, Window: RateLimitSupportWriteWindow},
+		PayoutRead:          RateLimitRule{MaxRequests: RateLimitPayoutReadRequests, Window: RateLimitPayoutReadWindow},
+		PayoutWrite:         RateLimitRule{MaxRequests: RateLimitPayoutWriteRequests, Window: RateLimitPayoutWriteWindow},
 		BillingWrite:        RateLimitRule{MaxRequests: RateLimitBillingWriteRequests, Window: RateLimitBillingWriteWindow},
 		BillingWebhook:      RateLimitRule{MaxRequests: RateLimitBillingWebhookRequests, Window: RateLimitBillingWebhookWindow},
 		ConsultationRead:    RateLimitRule{MaxRequests: RateLimitConsultationReadRequests, Window: RateLimitConsultationReadWindow},

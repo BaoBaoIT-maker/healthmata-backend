@@ -1,0 +1,270 @@
+{
+  "info": {
+    "name": "HealMata - Flow 18 Payout & Flow 09 Operation Lookup",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Collection test Flow 18 (OPS11, OPS12-payee, OPS12-proposal, OPS12-approval, OPS12-payout, DOC08) và Flow 09 (GET /operations/:operationId)."
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://healthmata-api.onrender.com/api/v1" },
+    { "key": "financeToken", "value": "" },
+    { "key": "reviewerToken", "value": "" },
+    { "key": "executorToken", "value": "" },
+    { "key": "doctorToken", "value": "" },
+    { "key": "userToken", "value": "" },
+    { "key": "bookingId", "value": "" },
+    { "key": "doctorId", "value": "" },
+    { "key": "payableId", "value": "" },
+    { "key": "operationId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "18.01 Ensure Payable (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Has payable_id', () => pm.expect(d.payable_id).to.be.a('string'));",
+        "pm.collectionVariables.set('payableId', d.payable_id);"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{financeToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"booking_id\": \"{{bookingId}}\"\n}" },
+        "url": "{{baseUrl}}/ops/payouts/payables/ensure"
+      }
+    },
+    {
+      "name": "18.02 List Payables (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Items array returned', () => pm.expect(pm.response.json().data.items).to.be.an('array'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{financeToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables?limit=20"
+      }
+    },
+    {
+      "name": "18.03 Get Payable Detail (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Has payable and adjustments', () => {",
+        "  pm.expect(d.payable.payable_id).to.eql(pm.collectionVariables.get('payableId'));",
+        "  pm.expect(d.adjustments).to.be.an('array');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{financeToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}"
+      }
+    },
+    {
+      "name": "18.04 Negative - Invalid UUID Returns 422",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('422 VALIDATION_FAILED', () => {",
+        "  pm.response.to.have.status(422);",
+        "  pm.expect(pm.response.json().error.code).to.eql('VALIDATION_FAILED');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{financeToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables/not-a-uuid"
+      }
+    },
+    {
+      "name": "18.05 Match Ledger (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('ledger_matched_at set', () => pm.expect(pm.response.json().data.ledger_matched_at).to.be.a('string'));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{financeToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/match"
+      }
+    },
+    {
+      "name": "18.06 Add Ledger Adjustment (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('201 Created', () => pm.response.to.have.status(201));",
+        "pm.test('Adjustments non-empty', () => pm.expect(pm.response.json().data.adjustments.length).to.be.above(0));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{financeToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"amount_minor\": -10000,\n  \"reason\": \"Dieu chinh phi giao dich\",\n  \"evidence_ref\": \"ev-001\"\n}" },
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/adjustments"
+      }
+    },
+    {
+      "name": "18.07 Verify Doctor Payee Account (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('verified_at set', () => pm.expect(pm.response.json().data.verified_at).to.be.a('string'));"
+      ] } }],
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{financeToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"account_holder_name\": \"DR CINDY HOA\",\n  \"bank_name\": \"VCB\",\n  \"account_last4\": \"4321\",\n  \"evidence_ref\": \"kyc-001\"\n}" },
+        "url": "{{baseUrl}}/ops/payouts/doctors/{{doctorId}}/payee-account"
+      }
+    },
+    {
+      "name": "18.08 Propose Payout (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Status PENDING with snapshot', () => {",
+        "  pm.expect(d.proposal_status).to.eql('PENDING');",
+        "  pm.expect(d.payout_snapshot).to.be.an('object');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{financeToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/propose"
+      }
+    },
+    {
+      "name": "18.09 Negative - FINANCE Cannot Review Own Proposal (403)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('403 FORBIDDEN', () => pm.response.to.have.status(403));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{financeToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"decision\": \"APPROVED\",\n  \"reason\": \"Self approve attempt\"\n}" },
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/review"
+      }
+    },
+    {
+      "name": "18.10 Review Proposal - RETURNED (FINANCE_REVIEWER)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status RETURNED', () => pm.expect(pm.response.json().data.proposal_status).to.eql('RETURNED'));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{reviewerToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"decision\": \"RETURNED\",\n  \"reason\": \"Bo sung chung tu doi soat\"\n}" },
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/review"
+      }
+    },
+    {
+      "name": "18.11 Re-Propose Payout (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status PENDING', () => pm.expect(pm.response.json().data.proposal_status).to.eql('PENDING'));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{financeToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/propose"
+      }
+    },
+    {
+      "name": "18.12 Review Proposal - APPROVED (FINANCE_REVIEWER)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status APPROVED', () => pm.expect(pm.response.json().data.proposal_status).to.eql('APPROVED'));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{reviewerToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"decision\": \"APPROVED\",\n  \"reason\": \"Doi soat hop le\"\n}" },
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/review"
+      }
+    },
+    {
+      "name": "18.13 Execute Payout (FINANCE_EXECUTOR)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const d = pm.response.json().data;",
+        "pm.test('Status PAID with reference', () => {",
+        "  pm.expect(d.payout_status).to.eql('PAID');",
+        "  pm.expect(d.payout_reference).to.be.a('string');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{executorToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/execute"
+      }
+    },
+    {
+      "name": "18.14 Check Payout Status (FINANCE)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status PAID', () => pm.expect(pm.response.json().data.payout_status).to.eql('PAID'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{financeToken}}" }],
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/check"
+      }
+    },
+    {
+      "name": "18.15 Toggle Hold - Blocked After PAID (409)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('409 INVALID_STATE', () => {",
+        "  pm.response.to.have.status(409);",
+        "  pm.expect(pm.response.json().error.code).to.eql('INVALID_STATE');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{financeToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"is_on_hold\": true,\n  \"reason\": \"Tam giu de kiem tra khieu nai\"\n}" },
+        "url": "{{baseUrl}}/ops/payouts/payables/{{payableId}}/hold"
+      }
+    },
+    {
+      "name": "18.16 Doctor Statements DOC08 (DOCTOR)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Items array returned', () => pm.expect(pm.response.json().data.items).to.be.an('array'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{doctorToken}}" }],
+        "url": "{{baseUrl}}/doctor/statements?limit=20"
+      }
+    },
+    {
+      "name": "09.01 Flow 09 Operation Receipt Lookup (USER)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Has operation_id', () => pm.expect(pm.response.json().data.operation_id).to.eql(pm.collectionVariables.get('operationId')));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+        "url": "{{baseUrl}}/operations/{{operationId}}"
+      }
+    }
+  ]
+}

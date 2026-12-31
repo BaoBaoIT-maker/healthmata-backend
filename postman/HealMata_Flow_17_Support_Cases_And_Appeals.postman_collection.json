@@ -1,0 +1,203 @@
+{
+  "info": {
+    "name": "HealMata - Flow 17 (Support Cases, Decisions & Appeals)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://healthmata-api.onrender.com/api/v1" },
+    { "key": "userToken", "value": "" },
+    { "key": "supportToken", "value": "" },
+    { "key": "reviewer1Token", "value": "" },
+    { "key": "reviewer2Token", "value": "" },
+    { "key": "caseId", "value": "" },
+    { "key": "caseVersion", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "17.01 Submit Support Case (s64)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('201 Created', () => pm.response.to.have.status(201));",
+        "const c = pm.response.json().data.case;",
+        "pm.test('Status RECEIVED', () => pm.expect(c.status).to.eql('RECEIVED'));",
+        "pm.collectionVariables.set('caseId', c.case_id);",
+        "pm.collectionVariables.set('caseVersion', String(c.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{userToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-case-{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"category\":\"TECHNICAL\",\"reference_code\":\"HM-PM-001\",\"description\":\"Session audio dropped briefly\",\"confirm_submit\":true}" },
+        "url": "{{baseUrl}}/support/cases"
+      }
+    },
+    {
+      "name": "17.02 List My Support Cases (s65)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Items array returned', () => pm.expect(pm.response.json().data.items).to.be.an('array'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+        "url": "{{baseUrl}}/support/cases?limit=20"
+      }
+    },
+    {
+      "name": "17.03 Add Supplement (s65)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.collectionVariables.set('caseVersion', String(pm.response.json().data.case.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{userToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"content\":\"Dropped at 09:12 local time\"}" },
+        "url": "{{baseUrl}}/support/cases/{{caseId}}/supplements"
+      }
+    },
+    {
+      "name": "17.04 Negative - User Blocked From OPS10 (403)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('403 ACCESS_DENIED', () => pm.response.to.have.status(403));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+        "url": "{{baseUrl}}/ops/support/cases"
+      }
+    },
+    {
+      "name": "17.05 SUPPORT List Ops Queue (OPS10)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Items array returned', () => pm.expect(pm.response.json().data.items).to.be.an('array'));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{supportToken}}" }],
+        "url": "{{baseUrl}}/ops/support/cases?limit=20"
+      }
+    },
+    {
+      "name": "17.06 SUPPORT Route Case (OPS10)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const c = pm.response.json().data.case;",
+        "pm.test('Status IN_REVIEW', () => pm.expect(c.status).to.eql('IN_REVIEW'));",
+        "pm.collectionVariables.set('caseVersion', String(c.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{supportToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"team\":\"TECHNICAL\",\"note\":\"Internal triage note\",\"expected_version\":{{caseVersion}}}" },
+        "url": "{{baseUrl}}/ops/support/cases/{{caseId}}/route"
+      }
+    },
+    {
+      "name": "17.07 Ops Detail Shows INTERNAL Events (OPS10)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const evs = pm.response.json().data.events;",
+        "pm.test('Includes INTERNAL event', () => pm.expect(evs.some(e => e.visibility === 'INTERNAL')).to.eql(true));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{supportToken}}" }],
+        "url": "{{baseUrl}}/ops/support/cases/{{caseId}}"
+      }
+    },
+    {
+      "name": "17.08 Reporter View Hides INTERNAL Events (s65)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const evs = pm.response.json().data.events;",
+        "pm.test('No INTERNAL events leaked', () => pm.expect(evs.some(e => e.visibility === 'INTERNAL')).to.eql(false));"
+      ] } }],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+        "url": "{{baseUrl}}/support/cases/{{caseId}}"
+      }
+    },
+    {
+      "name": "17.09 Decide Case (OPS10-review)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const c = pm.response.json().data.case;",
+        "pm.test('Status DECIDED', () => pm.expect(c.status).to.eql('DECIDED'));",
+        "pm.collectionVariables.set('caseVersion', String(c.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{reviewer1Token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"decision_text\":\"Reviewed session logs\",\"action\":\"EXPLAIN\",\"expected_version\":{{caseVersion}}}" },
+        "url": "{{baseUrl}}/ops/support/cases/{{caseId}}/decide"
+      }
+    },
+    {
+      "name": "17.10 Appeal Decision (s65-appeal)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "const c = pm.response.json().data.case;",
+        "pm.test('Status APPEALED', () => pm.expect(c.status).to.eql('APPEALED'));",
+        "pm.collectionVariables.set('caseVersion', String(c.version));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{userToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "pm-appeal-{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"reason\":\"Requesting independent review\",\"expected_decision_version\":{{caseVersion}}}" },
+        "url": "{{baseUrl}}/support/cases/{{caseId}}/appeal"
+      }
+    },
+    {
+      "name": "17.11 Negative - COI Blocks Same Reviewer On Appeal (403)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('403 CONFLICT_OF_INTEREST', () => {",
+        "  pm.response.to.have.status(403);",
+        "  pm.expect(pm.response.json().error.code).to.eql('CONFLICT_OF_INTEREST');",
+        "});"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{reviewer1Token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"decision_text\":\"Self re-review\",\"action\":\"EXPLAIN\",\"expected_version\":{{caseVersion}}}" },
+        "url": "{{baseUrl}}/ops/support/cases/{{caseId}}/decide"
+      }
+    },
+    {
+      "name": "17.12 Different Reviewer Decides Appeal (OPS10-review)",
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 OK', () => pm.response.to.have.status(200));",
+        "pm.test('Status DECIDED', () => pm.expect(pm.response.json().data.case.status).to.eql('DECIDED'));"
+      ] } }],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{reviewer2Token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\"decision_text\":\"Independent appeal resolved\",\"action\":\"REFUND\",\"expected_version\":{{caseVersion}}}" },
+        "url": "{{baseUrl}}/ops/support/cases/{{caseId}}/decide"
+      }
+    }
+  ]
+}

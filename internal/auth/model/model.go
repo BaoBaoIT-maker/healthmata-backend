@@ -13,6 +13,8 @@ const (
 	RoleUser            = "USER"
 	RoleDoctor          = "DOCTOR"
 	RoleSupport         = "SUPPORT"
+	RolePrivacy         = "PRIVACY"
+	RoleClinical        = "CLINICAL"
 	RoleFinance         = "FINANCE"
 	RoleFinanceReviewer = "FINANCE_REVIEWER"
 	RoleFinanceExecutor = "FINANCE_EXECUTOR"
